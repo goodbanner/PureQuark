@@ -1,0 +1,9 @@
+# LSPosed loads this class by the name in META-INF/xposed/java_init.list.
+# Preserve its constructor and lifecycle callbacks while allowing body optimization.
+-keep,allowoptimization class com.purequark.app.hook.ModuleMain {
+    public <init>();
+    public <methods>;
+}
+
+# Optional annotations referenced by the compile-only libxposed API.
+-dontwarn io.github.libxposed.annotation.**
