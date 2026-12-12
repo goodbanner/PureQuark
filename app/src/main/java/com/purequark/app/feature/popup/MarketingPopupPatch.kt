@@ -1,101 +1,150 @@
 package com.purequark.app.feature.popup
 
-import com.purequark.app.feature.popup.PopupAotPatch.Change
-import com.purequark.app.feature.popup.PopupAotPatch.Guard
-import com.purequark.app.feature.popup.PopupAotPatch.RulePatch
+import com.purequark.app.compat.aot.AotPlan
+import com.purequark.app.compat.aot.Arm64
+import com.purequark.app.compat.aot.DartSnapshot
 
-/**
- * Inspected Quark 10.22.5.1200 arm64 libapp.so, SHA-256 28ca05df...9fccd.
- * Addresses below are both virtual addresses and ELF file offsets.
- * No common Dialog, Navigator, transport queue or permission component is patched.
- */
 internal object MarketingPopupPatch {
-    private const val DART_FALSE = 0x9100c2c0.toInt() // ADD x0, x22, #0x30
-    private const val NOP = 0xd503201f.toInt()
-
-    val patches = listOf(
-        // Homepage activity candidates are now filtered by PopupCmsFilter, allowing
-        // independent 88vip/videostudy switches without a broad AOT branch overriding them.
-        // Only the automatic showHomeDialog call/await is replaced with false.
-        // The original showFreezeVipBenefitAlertFirst remains callable elsewhere,
-        // including the separate HomeTabPageState callback at 0xbeb3f8.
-        // Its CMS key is cms_quark_88vip_verify_modal; no benefit is redeemed here.
-        RulePatch(
-            PopupRules.Rule.DRIVE_HOME_88VIP,
-            listOf(
-                Guard(0x16d244c, 0xf90001ed.toInt()),
-                Guard(0x16d2450, 0xf9405b64.toInt()),
-                Guard(0x16d245c, 0xaa0003ea.toInt()),
-                Guard(0x16d2468, 0x940018f2.toInt()), // updateIsShow(false)
-            ),
-            listOf(
-                Change(0x16d2454, 0x97d463ee.toInt(), DART_FALSE),
-                Change(0x16d2458, 0x97c9566b.toInt(), NOP),
-            ),
-        ),
-        // camera_assets/pages/home/home_page/utils.dart:
-        // ActivityUtils.showCouponPopupIfNeeded, called by _showActivityPopup.
-        // Complete its Future<void> after InitAsync, using the original no-show
-        // exit. Preserve showPayErrorPopupIfNeeded and all manual payment flows.
-        // The inner path fetches coupons/products and emits scanking_coupon_show.
-        RulePatch(
-            PopupRules.Rule.SCAN_COUPON,
-            listOf(
-                Guard(0x2907758, 0x9780821d.toInt()),
-                Guard(0x2907770, 0x940014ec.toInt()),
-                Guard(0x2907780, 0xaa1603e0.toInt()),
-                Guard(0x2907784, 0x975ef7dc.toInt()),
-            ),
-            listOf(Change(0x290775c, 0x94001ac3.toInt(), 0x14000009)),
-        ),
-        // Only showHomeDialog's desktop-guide call/await becomes false.
-        // The separate AddToDesktopAuthorizationDialog and actual widget APIs stay intact.
-        RulePatch(
-            PopupRules.Rule.STORY_WIDGET_GUIDE,
-            listOf(
-                Guard(0x16d26f0, 0xf90001ed.toInt()),
-                Guard(0x16d26fc, 0xaa0003ea.toInt()),
-                Guard(0x16d2708, 0x9400184a.toInt()), // updateIsShow(false)
-            ),
-            listOf(
-                Change(0x16d26f4, 0x94000ed7.toInt(), DART_FALSE),
-                Change(0x16d26f8, 0x97c955c3.toInt(), NOP),
-            ),
-        ),
-        // auto_backup_sheet_manager.dart: checkShouldShowBackupGuide (0x1430f8c).
-        // The original home-scene comparison at 0x1430fe8/0x1430fec remains intact.
-        // Non-home calls jump to 0x1431008. Home calls still await the permission-pause
-        // check. A non-null result keeps its original true/result path at 0x14310a8;
-        // otherwise complete BackupGuideCheckShowResult(false) before any show counters.
-        RulePatch(
-            PopupRules.Rule.DRIVE_HOME_BACKUP,
-            listOf(
-                Guard(0x1430fe4, 0xb94e2929.toInt()), // pool[207811]: BackupGuidePopScene.home
-                Guard(0x1430fec, 0x540000e1), // non-home -> original path
-                Guard(0x1430ff0, 0x94000073.toInt()), // BackupPermissionPauseGuide.checkShouldShow
-                Guard(0x1430ff8, 0xaa0003ea.toInt()), // preserve result in x10
-                Guard(0x1431098, 0x94000046.toInt()),
-                Guard(0x143109c, 0x1100c2c8), // false
-                Guard(0x14310a4, 0x97b25194.toInt()), // async completion
-                Guard(0x14310b4, 0xb800f00a.toInt()), // permission result from x10
-            ),
-            listOf(
-                Change(0x1430ffc, 0xaa0a03e8.toInt(), 0x6b16015f), // CMP w10, null
-                Change(0x1431000, 0x6b16015f, 0x54000541), // B.NE permission result
-                Change(0x1431004, 0x54000521, 0x14000025), // B false result
-            ),
-        ),
-        // showBackupAlbumGuide: complete the original false path immediately after
-        // InitAsync. Keep AlbumDialogExtension's subsequent privacy/album checks and
-        // all user-initiated backup APIs. No shown/first-visit flag is written.
-        RulePatch(
-            PopupRules.Rule.DRIVE_ALBUM_BACKUP,
-            listOf(
-                Guard(0x14216b8, 0x97d41a45.toInt()),
-                Guard(0x14216fc, DART_FALSE),
-                Guard(0x1421700, 0x97b28ffd.toInt()),
-            ),
-            listOf(Change(0x14216bc, 0xf9402f78.toInt(), 0x14000010)),
-        ),
-    )
+    fun locate(s: DartSnapshot, rule: PopupRules.Rule): AotPlan.Group = when (rule) {
+        PopupRules.Rule.DRIVE_HOME_88VIP -> vip(s)
+        PopupRules.Rule.SCAN_COUPON -> scan(s)
+        PopupRules.Rule.DRIVE_HOME_BACKUP -> homeBackup(s)
+        PopupRules.Rule.DRIVE_ALBUM_BACKUP -> albumBackup(s)
+        PopupRules.Rule.STORY_WIDGET_GUIDE -> story(s)
+        else -> error("Not a Dart marketing popup")
+    }
+    private const val HOME_SOURCE = "package:clouddrive/clouddrive/pages/page_home/dialog/home_dialog_extension.dart"
+    private const val BACKUP_SOURCE = "package:clouddrive/clouddrive/pages/page_home/dialog/auto_backup_sheet_manager.dart"
+    private fun home(s: DartSnapshot) = s.find("", "HomeDialogExtension|showHomeDialog", source = HOME_SOURCE)
+    private fun tracer(s: DartSnapshot, pc: Int) {
+        s.expect(pc + 8, 0xaa0003ea.toInt())
+        check(s.word(pc + 4) ushr 26 == 0x25)
+        check(s.branch(pc + 20) == s.find("HomeDialogTracerModel", "updateIsShow").entry)
+    }
+    private fun vip(s: DartSnapshot): AotPlan.Group {
+        val home = home(s)
+        val target = s.find("", "HomeDialogExtension|showFreezeVipBenefitAlertFirst", source = HOME_SOURCE)
+        val call = s.call(home, target); tracer(s,call.pc)
+        // Only automatic dispatch is replaced; the separate manual callable remains intact.
+        return PopupAotPatch.rule(s, PopupRules.Rule.DRIVE_HOME_88VIP, listOf(home,target),
+            listOf(call.pc to Arm64.FALSE, call.pc + 4 to Arm64.NOP))
+    }
+    private fun scan(s: DartSnapshot): AotPlan.Group {
+        val f = s.find("ActivityUtils", "showCouponPopupIfNeeded", source = "package:camera_assets/pages/home/home_page/utils.dart")
+        val check = s.call(f,s.find("ActivityUtils","isShowCouponPopup"))
+        val counter = s.call(f,s.find("ActivityUtils","_addCouponShowTimes"))
+        val show = s.call(f,s.find("ActivityUtils","_showCouponPopupInner"))
+        val exit = (f.entry until s.end(f.entry) - 4 step 4).single {
+            s.word(it) == 0xaa1603e0.toInt() && s.word(it + 4) ushr 26 == 0x25
+        }
+        check(check.pc < counter.pc && counter.pc < show.pc && show.pc < exit)
+        check(s.calls(f).first().pc == check.pc - 4 && s.word(check.pc + 4) ushr 26 == 0x25)
+        return PopupAotPatch.rule(s,PopupRules.Rule.SCAN_COUPON,listOf(f),
+            listOf(check.pc to Arm64.branch(check.pc,exit)))
+    }
+    private fun albumBackup(s: DartSnapshot): AotPlan.Group {
+        val f = s.find("BackupGuideSheetManager","showBackupAlbumGuide",source=BACKUP_SOURCE)
+        val init = s.calls(f).first()
+        val space = s.call(f,s.find("BackupGuideSheetManager","isSpaceOverflowed"))
+        val exit = space.pc + 8
+        s.expect(exit,Arm64.FALSE); check(s.word(exit+4) ushr 26 == 0x25)
+        check(exit < s.call(f,s.find("BackupGuideCommonVersionControl","increaseShowNum")).pc)
+        check(exit < s.call(f,s.find("BackupGuideSheetManager","recordShowTimeAtThisScene")).pc)
+        check(init.pc+4 < space.pc)
+        return PopupAotPatch.rule(s,PopupRules.Rule.DRIVE_ALBUM_BACKUP,listOf(f),
+            listOf(init.pc+4 to Arm64.branch(init.pc+4,exit)))
+    }
+    private fun homeBackup(s: DartSnapshot): AotPlan.Group {
+        val f = s.find("BackupGuideSheetManager","checkShouldShowBackupGuide",source=BACKUP_SOURCE)
+        val permission = s.call(f,s.find("BackupPermissionPauseGuide","checkShouldShow"))
+        val scene = s.loads(f).single { it.pc < permission.pc && s.hasStringReference(it.ref,"home") }
+        s.expect(scene.pc+4,0x6b09011f)
+        check(s.conditional(scene.pc+8,1) == permission.pc+24)
+        s.expect(permission.pc+8,0xaa0003ea.toInt())
+        s.expect(permission.pc+12,0xaa0a03e8.toInt())
+        s.expect(permission.pc+16,0x6b16015f)
+        val permissionResult = s.conditional(permission.pc+20,1)
+        s.expect(permissionResult+4,0x910082c8.toInt())
+        s.expect(permissionResult+8,0xb8007008.toInt())
+        s.expect(permissionResult+12,0xb800f00a.toInt())
+        val switch = s.call(f,s.find("BackupManager","isBackupSwitch"))
+        val branch = s.word(switch.pc+8)
+        s.expect(switch.pc+8,0x37000000,0xff00001f.toInt())
+        val exit = switch.pc+8 + (((branch ushr 5 and 0x3fff) shl 18) shr 18)*4
+        s.expect(exit+4,0x1100c2c8); s.expect(exit+8,0xb8007008.toInt())
+        check(s.branch(exit+12) == s.branch(permissionResult+16))
+        // Non-home calls retain the original route. Home permission recovery is awaited
+        // and its non-null result survives; only the ordinary promotional guide is skipped.
+        return PopupAotPatch.rule(s,PopupRules.Rule.DRIVE_HOME_BACKUP,listOf(f),listOf(
+            permission.pc+12 to 0x6b16015f,
+            permission.pc+16 to Arm64.conditional(permission.pc+16,permissionResult,1),
+            permission.pc+20 to Arm64.branch(permission.pc+20,exit),
+        ))
+    }
+    private fun story(s: DartSnapshot): AotPlan.Group {
+        val home = home(s)
+        val display = s.find("MemoriesStoryLittleWidgetAddToDesktopGuideDialog",
+            "showMemoriesStoryLittleWidgetAddToDesktopGuideDialog")
+        val old = s.owned("").filter { it.name == "HomeDialogExtension|_showMemoriesStoryLittleWidgetAddToDesktopGuide" &&
+                it.kind == 0 && it.source == HOME_SOURCE }
+        if (old.isNotEmpty()) {
+            val wrapper = old.single()
+            val call = s.call(home,wrapper); tracer(s,call.pc)
+            s.call(wrapper,display)
+            return PopupAotPatch.rule(s,PopupRules.Rule.STORY_WIDGET_GUIDE,listOf(home,wrapper,display),
+                listOf(call.pc to Arm64.FALSE, call.pc+4 to Arm64.NOP))
+        }
+        val returning = s.find("","HomeDialogExtension|showReturningAlbumWidgetGuide",source=HOME_SOURCE)
+        val wrapper = s.find("","HomeDialogExtension|_showNewAlbumWidgetGuide",source=HOME_SOURCE)
+        val guide = s.find("HomeAlbumWidgetGuide","showHomeDialog",source=
+            "package:clouddrive/clouddrive/pages/page_home/dialog/home_album_widget_guide.dart")
+        val should = s.find("HomeAlbumWidgetGuide","shouldShow")
+        val cancel = s.find("HomeAlbumWidgetGuide","onCantShow")
+        val homeCall = s.call(home,returning)
+        val returned = s.find("HomeTabPageState","_checkReturnedAlbumGuides")
+        s.call(returned,returning)
+        s.call(s.find("HomeTabPageState","onAppearInnerTab"),returned)
+        s.call(returning,wrapper); s.call(wrapper,guide); s.call(guide,display)
+        val shouldCall = s.call(wrapper,should)
+        val cancelCall = s.call(wrapper,cancel)
+        val await = s.branch(shouldCall.pc+4)
+        s.expect(shouldCall.pc+8,0x910082c8.toInt()); s.expect(shouldCall.pc+12,0x6b08001f)
+        val ordinaryFalse = s.conditional(shouldCall.pc+20,1)
+        s.expect(ordinaryFalse,Arm64.FALSE)
+        val complete = s.branch(ordinaryFalse+4)
+        val from = shouldCall.pc+24; val exit = cancelCall.pc-8
+        s.expect(from,0xb84131c8.toInt())
+        s.expect(shouldCall.pc-16,0xb848b188.toInt()); s.expect(shouldCall.pc-12,0xb3607f88.toInt())
+        s.expect(shouldCall.pc-8,0xf90011e8.toInt()); s.expect(shouldCall.pc-4,0xa90021eb.toInt())
+        s.expect(exit,0xf94011e8.toInt()); s.expect(exit+4,0xf90001e8.toInt())
+        check(s.conditional(from+12,0) == exit && s.branch(cancelCall.pc+4) == await)
+        s.expect(cancelCall.pc+8,Arm64.FALSE); check(s.branch(cancelCall.pc+12) == complete)
+        val init = s.calls(cancel).first()
+        s.expect(init.pc-8,0xf9400baa.toInt())
+        s.expect(init.pc+4,0xb800f156.toInt()); s.expect(init.pc+8,0xaa1603e0.toInt())
+        check(s.branch(init.pc+12) == complete && init.pc+16 == s.end(cancel.entry))
+        // Verify both automatic callers and exclude a newly shared/tear-off entry.
+        val targets = listOf(returning,wrapper,guide,display)
+        val counts = targets.associate { it.entry to 0 }.toMutableMap()
+        for (pc in s.textStart until s.textEnd step 4) {
+            if (s.word(pc) ushr 26 != 0x25) continue
+            val target = s.branch(pc)
+            if (target in counts) counts[target] = counts.getValue(target)+1
+        }
+        check(targets.map { counts.getValue(it.entry) } == listOf(2,1,1,1))
+        check(s.pool.none { ref -> targets.any { it.ref == ref } })
+        val auth = s.find("MemoriesStoryLittleWidgetAddToDesktopAuthorizationDialog",
+            "showMemoriesStoryLittleWidgetAddToDesktopAuthorizationDialog")
+        s.call(s.find("AlbumHome3PageState","_handleHighlightsAddWidgetTap"),auth)
+        s.call(s.find("_MemoriesStoryDetailPageState","_onWidgetGuideTap"),auth)
+        val returnedCall = s.call(returned,returning)
+        val permission = s.call(returned,s.find("HomeTabPageState","_checkBackupPermissionPauseOnHomeAppear"))
+        val trueExit = s.conditional(returnedCall.pc+36,0)
+        check(permission.pc in returnedCall.pc+40 until trueExit)
+        check(s.branch(homeCall.pc+4) == await)
+        // Reuse the original cancel/await/false path before displaying state is set.
+        // It clears the prepared selection without writing the displayed record.
+        return PopupAotPatch.rule(s,PopupRules.Rule.STORY_WIDGET_GUIDE,
+            listOf(home,returning,wrapper,guide,should,cancel,returned,display),listOf(from to Arm64.branch(from,exit)))
+    }
 }

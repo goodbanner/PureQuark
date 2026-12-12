@@ -1,18 +1,20 @@
 package com.purequark.app.feature.device
 
-import android.annotation.SuppressLint
-import android.app.Application
 import android.content.Context
 import android.util.Log
+import com.purequark.app.compat.DexLocator
+import com.purequark.app.compat.SubtitleSizeTargets
+import com.purequark.app.compat.TabletTargets
 import com.purequark.app.config.ModuleSettings
+import com.purequark.app.debug.StartupPerformance
 import com.purequark.app.hook.ModuleMain
 import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Method
-import java.util.TreeMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Quark 10.22.5.1200: use the host's tablet branches and pad request identity
- * throughout its main process. Keep account parameters consistent before signing.
+ * Keep pad request identity and host tablet branches, except subtitle font sizing.
+ * Host font calculations use the real device check, without changing size settings.
  * Settings are read once at startup; no display configuration or persistent host
  * tablet flags are rewritten.
  */
@@ -21,98 +23,92 @@ internal class TabletIdentityHook(
     private val loader: ClassLoader,
 ) {
     private val accountSigning = ThreadLocal<Boolean>()
+    private val subtitleSizing = ThreadLocal<Boolean>()
+    private val sizeSamples = AtomicInteger()
     private val handles = mutableListOf<XposedInterface.HookHandle>()
     private var configured = false
     @Volatile private var enabled = false
 
-    fun install() {
-        try {
-            val booleanType = Boolean::class.javaPrimitiveType!!
-            val largeScreen = Class.forName("yu3.f", false, loader)
-            val tabletChecks = listOf(
-                largeScreen.getDeclaredMethod("c"),
-                largeScreen.getDeclaredMethod("d", Context::class.java),
-            )
-            check(tabletChecks.all { it.returnType == booleanType })
-            val value = Class.forName("dv3.b", false, loader).getDeclaredMethod(
-                "h", String::class.java, booleanType, booleanType,
-            )
-            val encode = Class.forName("kf1.c", false, loader).getDeclaredMethod(
-                "h", TreeMap::class.java, String::class.java,
-            )
-            val provider = Class.forName("com.ucpro.feature.account.b1", false, loader)
-                .getDeclaredMethod("d")
-            check(value.returnType == String::class.java &&
-                    encode.returnType == ByteArray::class.java &&
-                    provider.returnType == HashMap::class.java)
-
-            // Read settings before attachBaseContext can start host requests.
-            // Application.attach is an intentional non-SDK LSPosed hook target.
-            @SuppressLint("DiscouragedPrivateApi", "PrivateApi")
-            val attach = Application::class.java.getDeclaredMethod("attach", Context::class.java)
-            intercept(attach, "config") { chain ->
-                val context = chain.getArg(0) as? Context
-                if (context?.packageName == ModuleMain.HOST) configure(context)
-                chain.proceed()
-            }
-            for (method in tabletChecks) {
-                intercept(method, "is_pad_${method.name}") { chain ->
-                    // Skip the host's cache writes when forcing tablet mode.
-                    if (enabled) true else chain.proceed()
-                }
-            }
-            intercept(value, "dt") { chain ->
-                val original = chain.proceed()
-                if ((accountSigning.get() ?: enabled) &&
-                    (chain.getArg(0) as? String).equals("dt", ignoreCase = true) &&
-                    (original == "phone" || original == "fold" || original == "pad")
-                ) "pad" else original
-            }
-            intercept(encode, "account_sign") { chain ->
-                val previous = accountSigning.get()
-                accountSigning.set(enabled)
-                try {
-                    chain.proceed()
-                } finally {
-                    if (previous == null) accountSigning.remove() else accountSigning.set(previous)
-                }
-            }
-            intercept(provider, "account_dt") { chain ->
-                val original = chain.proceed()
-                if (accountSigning.get() != true) original else {
-                    // Copy only known phone identities before signing. Do not add
-                    // missing fields, mutate the host map or retry the host call.
-                    try {
-                        val parameters = original as? HashMap<*, *>
-                        val type = parameters?.get("dt")
-                        if (parameters != null && (type == "phone" || type == "fold")) {
-                            HashMap<Any?, Any?>(parameters).apply { put("dt", "pad") }
-                        } else original
-                    } catch (_: Throwable) {
-                        original
-                    }
-                }
-            }
-        } catch (error: Throwable) {
+    fun install(context: Context) {
+        if (configured || context.packageName != ModuleMain.HOST) return
+        configured = true
+        if (!ModuleSettings.fromHost(context).snapshot().tabletIdentity) return
+        runCatching { installTargets(context) }.onFailure { error ->
             enabled = false
-            configured = true
-            handles.asReversed().forEach { handle -> runCatching { handle.unhook() } }
+            handles.asReversed().forEach { handle ->
+                try { handle.unhook() } catch (_: Throwable) { /* Continue rollback. */ }
+            }
             handles.clear()
-            throw error
+            module.record(Log.WARN, ModuleMain.TAG, "TABLET_TARGETS_UNRESOLVED", error)
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun configure(context: Context) {
-        if (configured) return
-        configured = true
-        try {
-            val version = context.packageManager.getPackageInfo(ModuleMain.HOST, 0).versionName
-            enabled = version == SUPPORTED_VERSION && ModuleSettings.fromHost(context).snapshot().tabletIdentity
-        } catch (error: Exception) {
-            enabled = false
-            module.log(Log.ERROR, ModuleMain.TAG, "TABLET_CONFIG_FAILED; identity unchanged", error)
+    private fun installTargets(context: Context) {
+        val locator = DexLocator.get(context, loader, module)
+        val (targets, sizes) = locator.batch {
+            val tablet = TabletTargets.resolve(locator)
+            tablet to StartupPerformance.measure(module, "tablet.subtitle_size") {
+                SubtitleSizeTargets.resolve(locator, tablet.contextual)
+            }
         }
+        // Install the narrow scope before enabling spoofing. On any failure,
+        // install() rolls back this entire group rather than changing host sizes.
+        for ((index, method) in sizes.withIndex()) {
+            intercept(method, "subtitle_size_$index") { chain ->
+                val previous = subtitleSizing.get()
+                subtitleSizing.set(true)
+                try {
+                    chain.proceed()
+                } finally {
+                    if (previous == null) subtitleSizing.remove() else subtitleSizing.set(previous)
+                }
+            }
+        }
+        for (method in listOf(targets.simple, targets.contextual)) {
+            intercept(method, "is_pad_${method.name}") { chain ->
+                if (enabled && subtitleSizing.get() != true) true else {
+                    // Calling the host preserves true tablets and its own caching.
+                    val original = chain.proceed()
+                    if (enabled && subtitleSizing.get() == true && sizeSamples.getAndIncrement() < 6) {
+                        module.detail("SUBTITLE_SIZE_DEVICE originalPad=$original forced=false scope=font_calculation")
+                    }
+                    original
+                }
+            }
+        }
+        intercept(targets.identity, "dt") { chain ->
+            val original = chain.proceed()
+            if ((accountSigning.get() ?: enabled) &&
+                (chain.getArg(0) as? String).equals("dt", ignoreCase = true) &&
+                (original == "phone" || original == "fold" || original == "pad")
+            ) "pad" else original
+        }
+        intercept(targets.signing, "account_sign") { chain ->
+            val previous = accountSigning.get()
+            accountSigning.set(enabled)
+            try {
+                chain.proceed()
+            } finally {
+                if (previous == null) accountSigning.remove() else accountSigning.set(previous)
+            }
+        }
+        intercept(targets.account, "account_dt") { chain ->
+            val original = chain.proceed()
+            if (accountSigning.get() != true) original else {
+                // Copy known phone identities before signing; leave the host map intact.
+                try {
+                    val parameters = original as? HashMap<*, *>
+                    val type = parameters?.get("dt")
+                    if (parameters != null && (type == "phone" || type == "fold")) {
+                        HashMap<Any?, Any?>(parameters).apply { put("dt", "pad") }
+                    } else original
+                } catch (_: Throwable) {
+                    original
+                }
+            }
+        }
+        enabled = true
+        module.detail("SUBTITLE_SIZE_INSTALLED revision=1 scopes=${sizes.size} policy=host_device_check sizeSettings=unchanged")
     }
 
     private fun intercept(method: Method, id: String, action: (XposedInterface.Chain) -> Any?) {
@@ -121,9 +117,5 @@ internal class TabletIdentityHook(
             .setId("purequark.tablet.$id")
             .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
             .intercept { chain -> action(chain) }
-    }
-
-    private companion object {
-        const val SUPPORTED_VERSION = "10.22.5.1200"
     }
 }

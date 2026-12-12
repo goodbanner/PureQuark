@@ -3,13 +3,17 @@ package com.purequark.app.hook
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import android.content.res.AssetManager
 import android.os.Build
 import android.os.Process
 import android.system.ErrnoException
 import android.system.Os
 import com.purequark.app.config.ModuleSettings
+import com.purequark.app.debug.StartupPerformance
+import com.purequark.app.compat.aot.AotPlan
+import com.purequark.app.compat.aot.AotPlanCache
+import com.purequark.app.compat.aot.DartEntryLocator
+import com.purequark.app.compat.aot.DartSnapshot
 import com.purequark.app.feature.popup.PopupAotPatch
 import com.purequark.app.feature.popup.PopupRules
 import java.io.ByteArrayOutputStream
@@ -17,57 +21,25 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.lang.reflect.Array as ReflectArray
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
-/**
- * Adapter for the inspected 10.22.5.1200 arm64 APK only.
- *
- * The snapshot allocation table has 1,852 clusters and 1,088,463 object refs.
- * _UserCenterHeaderState._buildRightAreaWidget (0x220c14c) binds the close
- * GestureDetector to closure ref 677825, whose entry is 0x220cebc.
- * Its BL at 0x220ced8 calls QkNavigation.popPage (0x440178).
- * UserCenterStat.homeClick's initializer at 0x220cf44 constructs its UTControl:
- * page=Page_user_center, component=return_click, spm=EVENT_MARKER.
- *
- * Personal entry changes (DriveEntryPatch documents the three Drive entries):
- * 1. NOP just the close closure's popPage call; its unused result is overwritten.
- * 2. Change the initializer's component LDR from pool[36948] (return_click)
- *    to pool[36949] (the existing spm string). No string/hash table is edited.
- * 3. At 0x220c98c, pass Dart null (x22) instead of the theme color (x8) to
- *    this entry's SvgPicture.asset call at 0x220c998. Its argument descriptor
- *    (pool[36945], ref 777225) names only "color". This preserves the module
- *    icon's colors without changing the shared constructor or nearby icons.
- *
- * FlutterJNI.init accepts --aot-shared-library-name, verified through MT.
- * Only a private cache copy is patched. The installed APK/SO stays untouched.
- */
+/** Discovers guarded Dart patches and loads only a private cache copy of libapp.so. */
 internal object QuarkAotPatch {
-    const val EVENT_MARKER = "a2s0k.user_center.tool_bar.return"
-    const val EVENT_PAGE = "Page_user_center"
-    const val ASSET = "flutter_assets/assets/res/day/images/usercenter/user_center_cancel.svg"
-
-    private const val ORIGINAL_SHA =
-        "28ca05dfcfa3dd17809b93aae003dfe3aadbeb277f98e9b36d6b89ed9bf9fccd"
-    private const val ENGINE_SHA =
-        "bfb466159ffce088811daf62455acb4f9f130f6e4b7fd0dc93ba2a7185dd3fdc"
-    private const val PATCHED_SHA =
-        "890ea43f4d93bbc99325f0fad6bed29b38527ee3fbaa5c4e2a8f10896c04d1d4"
-    private const val APP_SIZE = 72_801_096
-    private const val ENGINE_SIZE = 12_235_664
-    private const val POP_CALL = 0x220ced8
-    private const val EVENT_LOAD = 0x220cf60
-    private const val ICON_COLOR_ARGUMENT = 0x220c98c
+    const val EVENT_MARKER = DartEntryLocator.MARKER
+    const val EVENT_PAGE = DartEntryLocator.PAGE
+    const val ASSET = "flutter_assets/${DartEntryLocator.ASSET}"
 
     class Prepared(
         val library: File,
-        val overlay: File,
+        val overlay: File?,
         val iconBytes: ByteArray,
         val popupPatches: PopupAotPatch.Result,
+        val entries: Set<String>,
+        val rejectedEntries: Set<String>,
+        val fromCache: Boolean,
     ) {
         fun mappedLibraryPath(): String? {
             val expected = Os.stat(library.absolutePath)
@@ -97,49 +69,84 @@ internal object QuarkAotPatch {
     }
 
     fun prepare(
+        module: ModuleMain,
         context: Context,
         moduleInfo: ApplicationInfo,
         settings: ModuleSettings.Snapshot,
-    ): Prepared {
-        check(Process.is64Bit() && Build.SUPPORTED_ABIS.contains("arm64-v8a")) {
-            "Unsupported process ABI"
+        enableEntries: Boolean = true,
+    ): Prepared = StartupPerformance.measure(module, "aot.prepare") {
+        check(Process.is64Bit() && Build.SUPPORTED_ABIS.contains("arm64-v8a")) { "Unsupported process ABI" }
+        val original = StartupPerformance.measure(module, "aot.read_library") { readLibrary(context) }
+        val originalSha = StartupPerformance.measure(module, "aot.source_sha") { sha256(original) }
+        val aotRules = PopupRules.Rule.entries.filter { it.backend == PopupRules.Backend.AOT }
+        val allowed = AotPlan.entries + aotRules.map { it.key }
+        val cache = AotPlanCache(File(context.noBackupFilesDir, "purequark/aot"), context.codeCacheDir,
+            originalSha, allowed) { message ->
+            if (message.contains("state=write_failed")) module.record(android.util.Log.WARN, ModuleMain.TAG, message)
+            else module.detail(message)
         }
-        check(hostVersion(context) == PopupRules.SUPPORTED_VERSION) { "Unsupported Quark version" }
-        val iconBytes = ModuleIcon.flutterAsset(context, moduleInfo)
-        check(readLibrary(context, "libflutter.so", ENGINE_SIZE).let(::sha256) == ENGINE_SHA) {
-            "Flutter engine digest differs from the inspected APK"
+        var fromCache = false
+        val cached = StartupPerformance.measure(module, "aot.plan_cache") {
+            cache.read(original)
         }
-        val bytes = readLibrary(context, "libapp.so", APP_SIZE)
-        check(sha256(bytes) == ORIGINAL_SHA) { "Dart snapshot digest differs from the inspected APK" }
-        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        check(buffer.getInt(POP_CALL) == 0x9788cca8.toInt()) { "Close call mismatch" }
-        check(buffer.getInt(EVENT_LOAD) == 0xb942b12e.toInt()) { "Event load mismatch" }
-        check(buffer.getInt(ICON_COLOR_ARGUMENT) == 0xf90001e8.toInt()) { "Icon color argument mismatch" }
-        buffer.putInt(POP_CALL, 0xd503201f.toInt())
-        buffer.putInt(EVENT_LOAD, 0xb942b92e.toInt())
-        // STR x22, [x15]: color: null for this SvgPicture.asset invocation only.
-        buffer.putInt(ICON_COLOR_ARGUMENT, 0xf90001f6.toInt())
-        DriveEntryPatch.apply(bytes)
-        check(sha256(bytes) == PATCHED_SHA) { "Patched snapshot verification failed" }
-
-        val popupPatches = PopupAotPatch.apply(bytes, settings, PATCHED_SHA)
-        val expectedSha = popupPatches.expectedSha
-        check(sha256(bytes) == expectedSha) { "Popup snapshot verification failed" }
-        // Each combination has a separate immutable cache file.
-        val library = File(context.codeCacheDir, "purequark-aot-v3-${expectedSha.take(16)}.so")
-        if (!library.isFile || library.inputStream().use(::sha256) != expectedSha) {
-            writePrivateFile(library, bytes)
-        }
-        val overlay = File(context.codeCacheDir, "purequark-entry-v3-assets.apk")
-        val archive = ByteArrayOutputStream().apply {
-            ZipOutputStream(this).use { zip ->
-                zip.putNextEntry(ZipEntry("assets/$ASSET"))
-                zip.write(iconBytes)
-                zip.closeEntry()
+        val plan = if (cached != null) {
+            fromCache = true
+            cached
+        } else {
+            val snapshot = StartupPerformance.measure(module, "aot.snapshot") { DartSnapshot(original) }
+            val entryPlan = StartupPerformance.measure(module, "aot.entries") {
+                runCatching { DartEntryLocator(snapshot).locate() }
+                    .getOrElse { AotPlan("", emptyList(), AotPlan.entries) }
             }
-        }.toByteArray()
-        writePrivateFile(overlay, archive)
-        return Prepared(library, overlay, iconBytes, popupPatches)
+            val popupPlan = StartupPerformance.measure(module, "aot.popups") { PopupAotPatch.discover(snapshot) }
+            AotPlan(entryPlan.asset, entryPlan.groups + popupPlan.groups,
+                entryPlan.rejected + popupPlan.rejected).also {
+                cache.write(it)
+            }
+        }
+        var iconBytes = byteArrayOf()
+        var overlay: File? = null
+        var requestedEntries = if (enableEntries) AotPlan.entries else emptySet()
+        if (requestedEntries.isNotEmpty() && plan.groups.any { it.key == AotPlan.PERSONAL }) {
+            try {
+                check(plan.asset == DartEntryLocator.ASSET)
+                iconBytes = ModuleIcon.flutterAsset(context, moduleInfo)
+                overlay = File(context.codeCacheDir, "purequark-entry-v4-${sha256(iconBytes).take(24)}.apk")
+                val archive = ByteArrayOutputStream().apply {
+                    ZipOutputStream(this).use { zip ->
+                        zip.putNextEntry(ZipEntry("assets/$ASSET"))
+                        zip.write(iconBytes)
+                        zip.closeEntry()
+                    }
+                }.toByteArray()
+                if (!overlay.isFile || overlay.inputStream().use(::sha256) != sha256(archive)) writePrivateFile(overlay, archive)
+                val probe = Prepared(File(context.codeCacheDir, "unused"), overlay, iconBytes,
+                    PopupAotPatch.Result("", emptySet(), emptySet()), setOf(AotPlan.PERSONAL), emptySet(), fromCache)
+                withEntryAsset(context.assets, probe).close()
+            } catch (_: Exception) {
+                // Missing resources/asset support must not disable the independent popup rules.
+                requestedEntries = emptySet()
+                iconBytes = byteArrayOf()
+                overlay = null
+            }
+        } else if (plan.groups.none { it.key == AotPlan.PERSONAL }) {
+            requestedEntries = emptySet()
+        }
+        val requestedPopups = aotRules.filter(settings::blocks).mapTo(linkedSetOf()) { it.key }
+        val result = StartupPerformance.measure(module, "aot.apply") {
+            plan.apply(original, requestedEntries + requestedPopups)
+        }
+        val entries = result.applied.intersect(AotPlan.entries)
+        val rejectedEntries = if (enableEntries) AotPlan.entries - entries else emptySet()
+        val popupResult = PopupAotPatch.Result(result.sha, result.applied.intersect(requestedPopups),
+            result.rejected.intersect(requestedPopups))
+        check(result.applied.isNotEmpty()) { "No compatible/enabled Dart patches" }
+        val libraryName = "purequark-aot-v4-${result.sha.take(24)}.so"
+        val library = File(context.codeCacheDir, libraryName)
+        StartupPerformance.measure(module, "aot.library_cache") {
+            if (!library.isFile || library.inputStream().use(::sha256) != result.sha) writePrivateFile(library, original)
+        }
+        Prepared(library, overlay, iconBytes, popupResult, entries, rejectedEntries, fromCache)
     }
 
     /**
@@ -149,13 +156,14 @@ internal object QuarkAotPatch {
      */
     @SuppressLint("DiscouragedPrivateApi", "PrivateApi")
     fun withEntryAsset(original: AssetManager, prepared: Prepared): AssetManager {
+        if (prepared.entries.isEmpty()) return original
         val getAssets = AssetManager::class.java.getDeclaredMethod("getApkAssets")
             .apply { isAccessible = true }
         val existing = checkNotNull(getAssets.invoke(original))
         val apkAssetsClass = checkNotNull(existing.javaClass.componentType)
         val load = apkAssetsClass.getDeclaredMethod("loadFromPath", String::class.java)
             .apply { isAccessible = true }
-        val extra = checkNotNull(load.invoke(null, prepared.overlay.absolutePath))
+        val extra = checkNotNull(load.invoke(null, checkNotNull(prepared.overlay).absolutePath))
         val count = ReflectArray.getLength(existing)
         val combined = ReflectArray.newInstance(apkAssetsClass, count + 1)
         for (index in 0 until count) ReflectArray.set(combined, index, ReflectArray.get(existing, index))
@@ -176,32 +184,21 @@ internal object QuarkAotPatch {
         }
     }
 
-    private fun hostVersion(context: Context): String? {
-        val manager = context.packageManager
-        val info = if (Build.VERSION.SDK_INT >= 33) {
-            manager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
-        } else {
-            @Suppress("DEPRECATION")
-            manager.getPackageInfo(context.packageName, 0)
-        }
-        return info.versionName
-    }
-
-    private fun readLibrary(context: Context, name: String, size: Int): ByteArray {
+    private fun readLibrary(context: Context): ByteArray {
         val info = context.applicationInfo
         val paths = listOf(info.sourceDir) + info.splitSourceDirs.orEmpty()
         for (path in paths) {
             ZipFile(path).use { zip ->
-                val entry = zip.getEntry("lib/arm64-v8a/$name")
+                val entry = zip.getEntry("lib/arm64-v8a/libapp.so")
                 if (entry != null) {
-                    check(entry.size == size.toLong()) { "Unexpected $name size" }
-                    return zip.getInputStream(entry).use { readExact(it, size) }
+                    check(entry.size in 1..100_000_000L) { "Unexpected library size" }
+                    return zip.getInputStream(entry).use { readExact(it, entry.size.toInt()) }
                 }
             }
         }
-        val extracted = File(info.nativeLibraryDir, name)
-        check(extracted.length() == size.toLong()) { "Inspected $name is unavailable" }
-        return extracted.inputStream().use { readExact(it, size) }
+        val extracted = File(info.nativeLibraryDir, "libapp.so")
+        check(extracted.length() in 1..100_000_000L) { "AOT library is unavailable" }
+        return extracted.inputStream().use { readExact(it, extracted.length().toInt()) }
     }
 
     private fun readExact(input: InputStream, size: Int): ByteArray {
@@ -217,7 +214,7 @@ internal object QuarkAotPatch {
     }
 
     private fun writePrivateFile(target: File, bytes: ByteArray) {
-        val pending = File(target.parentFile, target.name + ".pending")
+        val pending = File(target.parentFile, "${target.name}.pending")
         check(!pending.exists() || pending.delete()) { "Cannot discard incomplete private cache" }
         try {
             FileOutputStream(pending).use { output ->

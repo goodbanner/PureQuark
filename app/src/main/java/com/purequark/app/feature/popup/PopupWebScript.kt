@@ -17,7 +17,7 @@ internal object PopupWebScript {
             .put("upgrade", settings.blocks(PopupRules.Rule.MEMBER_UPGRADE))
             .put("returnGift", settings.blocks(PopupRules.Rule.MEMBER_RETURN_GIFT))
             .put("retain", settings.blocks(PopupRules.Rule.MEMBER_COUPON_RETAIN))
-            .put("diagnostics", settings.popupDiagnostics)
+            .put("diagnostics", settings.detailedLogging)
         return SOURCE.replace("__OPTIONS__", options.toString())
     }
 

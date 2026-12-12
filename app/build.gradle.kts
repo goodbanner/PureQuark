@@ -5,6 +5,7 @@ plugins {
 
 android {
     namespace = "com.purequark.app"
+    ndkVersion = "30.0.16248370"
     compileSdk {
         version = release(37) {
             minorApiLevel = 1
@@ -15,11 +16,15 @@ android {
         applicationId = "com.purequark.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 10
+        versionName = "1.1.8"
 
         ndk {
             abiFilters += "arm64-v8a"
+        }
+
+        externalNativeBuild {
+            cmake { arguments += "-DANDROID_STL=c++_static" }
         }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -35,6 +40,15 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
+    }
+    packaging {
+        jniLibs.useLegacyPackaging = true
+    }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
     buildFeatures {
         compose = true
@@ -54,6 +68,7 @@ androidComponents {
 }
 
 dependencies {
+    implementation(libs.dexkit)
     compileOnly(libs.libxposed.api)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)

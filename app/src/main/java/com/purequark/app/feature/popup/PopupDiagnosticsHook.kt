@@ -1,7 +1,5 @@
 package com.purequark.app.feature.popup
 
-import android.annotation.SuppressLint
-import android.app.Application
 import android.content.Context
 import android.util.Log
 import androidx.core.net.toUri
@@ -30,58 +28,34 @@ internal class PopupDiagnosticsHook(
         "scanking_coupon_show", "scanking_coupon_click",
     )
 
-    fun install() {
-        @SuppressLint("DiscouragedPrivateApi", "PrivateApi")
-        val attach = Application::class.java.getDeclaredMethod("attach", Context::class.java)
-        module.hook(attach)
-            .setId("purequark.popup.config")
-            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-            .intercept { chain ->
-                val context = chain.getArg(0) as? Context
-                if (context?.packageName == ModuleMain.HOST && !configured) {
-                    configured = true
-                    try {
-                        configure(context)
-                    } catch (error: Exception) {
-                        failure("config", error)
-                    }
-                }
-                chain.proceed()
-            }
+    fun install(context: Context) {
+        if (configured || context.packageName != ModuleMain.HOST) return
+        configured = true
+        try {
+            configure(context)
+        } catch (error: Exception) {
+            failure("config", error)
+        }
     }
 
     @Suppress("DEPRECATION")
     private fun configure(context: Context) {
-        if (!ModuleSettings.fromHost(context).snapshot().popupDiagnostics) return
-        if (context.packageManager.getPackageInfo(ModuleMain.HOST, 0).versionName !=
-            PopupRules.SUPPORTED_VERSION
-        ) return
-        installGroup("flutter", ::observeFlutter)
-        installGroup("native_cms", ::observeNativeCms)
+        if (!ModuleSettings.fromHost(context).snapshot().detailedLogging) return
+        active = this
+        module.detail("POPUP_DIAG_INSTALLED group=flutter limit=80")
+        installNativeCms()
     }
 
-    private fun observeFlutter(hooks: MutableList<XposedInterface.HookHandle>) {
-        val call = Class.forName("io.flutter.plugin.common.MethodCall", false, loader)
-        val reply = Class.forName($$"io.flutter.plugin.common.MethodChannel$Result", false, loader)
-        val method = call.getField("method")
-        val arguments = call.getField("arguments")
-        val handler = Class.forName("po2.c", false, loader)
-        observe(hooks, handler.getMethod("onMethodCall", call, reply), "flutter") { chain ->
-            val value = chain.getArg(0)
-            if (method.get(value) != "commitut") return@observe
-            val data = arguments.get(value) as? Map<*, *> ?: return@observe
-            val component = data["comName"] as? String ?: return@observe
-            if (component !in flutterEvents) return@observe
-            val event = (data["eventId"] as? Number)?.toInt()
-            val params = data["params"] as? Map<*, *>
-            // idType is the home marketing renderer discriminator; never dump params.
-            val kind = (params?.get("idType") as? Number)?.toInt()
-                ?: (params?.get("idType") as? String)?.toIntOrNull()
-            record(listOf(
-                "source=flutter stage=ut_event", "page=${code(data["pageName"])}",
-                "component=$component", "event=$event", "idType=${kind ?: "none"}",
-            ).joinToString(" "))
-        }
+    private fun inspectUt(method: Any?, arguments: Any?) {
+        if (!com.purequark.app.debug.ModuleLog.detailed) return
+        if (method != "commitut") return
+        val data = arguments as? Map<*, *> ?: return
+        val component = data["comName"] as? String ?: return
+        if (component !in flutterEvents) return
+        val params = data["params"] as? Map<*, *>
+        val kind = (params?.get("idType") as? Number)?.toInt()
+            ?: (params?.get("idType") as? String)?.toIntOrNull()
+        record("source=flutter stage=ut_event page=${code(data["pageName"])} component=$component event=${data["eventId"] as? Number} idType=${kind ?: "none"}")
     }
 
     private fun observeNativeCms(hooks: MutableList<XposedInterface.HookHandle>) {
@@ -122,14 +96,16 @@ internal class PopupDiagnosticsHook(
         }
     }
 
-    private fun installGroup(name: String, install: (MutableList<XposedInterface.HookHandle>) -> Unit) {
+    private fun installNativeCms() {
         val hooks = mutableListOf<XposedInterface.HookHandle>()
         try {
-            install(hooks)
-            module.log(Log.INFO, ModuleMain.TAG, "POPUP_DIAG_INSTALLED group=$name limit=80")
+            observeNativeCms(hooks)
+            module.record(Log.INFO, ModuleMain.TAG, "POPUP_DIAG_INSTALLED group=native_cms limit=80")
         } catch (error: Throwable) {
-            hooks.asReversed().forEach { runCatching { it.unhook() } }
-            failure(name, error)
+            hooks.asReversed().forEach { handle ->
+                try { handle.unhook() } catch (_: Throwable) { /* Continue rollback. */ }
+            }
+            failure("native_cms", error)
         }
     }
 
@@ -144,7 +120,7 @@ internal class PopupDiagnosticsHook(
             .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
             .intercept { chain ->
                 try {
-                    inspect(chain)
+                    if (com.purequark.app.debug.ModuleLog.detailed) inspect(chain)
                 } catch (_: Exception) {
                     // Observation must not change the original invocation or its exceptions.
                 }
@@ -156,7 +132,7 @@ internal class PopupDiagnosticsHook(
         synchronized(seen) {
             if (seen.size >= 80 || !seen.add(event)) return
         }
-        module.log(Log.INFO, ModuleMain.TAG, "POPUP_OBSERVED $event")
+        module.detail("POPUP_OBSERVED $event")
     }
 
     private fun code(value: Any?): String {
@@ -175,7 +151,15 @@ internal class PopupDiagnosticsHook(
     }
 
     private fun failure(group: String, error: Throwable) {
-        module.log(Log.WARN, ModuleMain.TAG,
+        module.record(Log.WARN, ModuleMain.TAG,
             "POPUP_DIAG_FAILED group=$group type=${error.javaClass.simpleName}")
     }
+    companion object {
+        @Volatile private var active: PopupDiagnosticsHook? = null
+        /** Called by the existing UT channel bridge before forwarding to Quark. */
+        fun observeUt(method: Any?, arguments: Any?) {
+            try { active?.inspectUt(method, arguments) } catch (_: Exception) { /* Observation is optional. */ }
+        }
+    }
+
 }

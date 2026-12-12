@@ -9,29 +9,35 @@ import android.os.Looper
 import android.util.Log
 import android.view.View
 import com.purequark.app.config.ModuleSettings
+import com.purequark.app.feature.popup.PopupDiagnosticsHook
+import com.purequark.app.compat.aot.AotPlan
 import com.purequark.app.ui.settings.ModuleSettingsDialog
 import io.github.libxposed.api.XposedInterface
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Modifier
+import java.lang.reflect.Proxy
 import java.util.IdentityHashMap
 
 /**
- * Version-pinned Dart entry adapter, using only libxposed API 102 hooks.
+ * Guarded Dart entry adapter, using only libxposed API 102 hooks.
  * No semantics forcing, hit rectangles, touch interception or generic pop hook.
- * QuarkAotPatch and DriveEntryPatch record the Dart control/callback evidence.
+ * DartEntryLocator validates page ownership, close callbacks and icon argument sites.
  */
 internal class EntryHook(
     private val module: ModuleMain,
-    loader: ClassLoader,
+    private val loader: ClassLoader,
 ) {
-    private val windowClass =
+    private val windowClass = runCatching {
         Class.forName("com.ucpro.feature.flutter.FlutterAppWindow", false, loader)
+    }.getOrNull()
     private val jniClass =
         Class.forName("io.flutter.embedding.engine.FlutterJNI", false, loader)
     private val callClass = Class.forName("io.flutter.plugin.common.MethodCall", false, loader)
     private val resultClass =
         Class.forName($$"io.flutter.plugin.common.MethodChannel$Result", false, loader)
-    private val utClass = Class.forName("po2.c", false, loader)
     private val callMethod = callClass.getField("method")
     private val callArguments = callClass.getField("arguments")
     private val success = resultClass.getMethod("success", Any::class.java)
@@ -41,56 +47,44 @@ internal class EntryHook(
     private val assetManagers = IdentityHashMap<AssetManager, AssetManager>()
     private var current = WeakReference<View>(null)
     @Volatile private var prepared: QuarkAotPatch.Prepared? = null
-    private var popupDiagnostics = false
+    @Volatile private var preparedSettings = ModuleSettings.Snapshot()
+    private val initialization = FlutterInitializationHook(module, loader, { initCalled.getBoolean(null) }) { context ->
+        val settings = ModuleSettings.fromHost(context).snapshot()
+        preparedSettings = settings
+        QuarkAotPatch.prepare(module, context, module.moduleApplicationInfo, settings,
+            enableEntries = bridgeAvailable && windowClass != null)
+    }
+    private var detailedLogging = false
     private var popupMappingReported = false
+    private var bridgeAvailable = false
 
     fun install() {
         try {
-            for (name in listOf("onResume", "onPause", "onDestroy")) {
-                intercept(windowClass.getMethod(name), "window-$name") { chain ->
-                    val result = chain.proceed()
-                    try {
-                        val window = chain.thisObject as View
-                        if (name == "onResume") {
-                            // Personal and Drive entries send the same private event.
-                            // Scope is enforced at the patched button sites; use the
-                            // resumed window only to resolve their current Activity.
-                            current = WeakReference(window)
-                        } else if (current.get() === window) {
-                            current.clear()
-                            ModuleSettingsDialog.dismiss()
+            // Pausing for Recents/backgrounding does not end the settings session.
+            if (windowClass != null) {
+                for (name in listOf("onResume", "onDestroy")) {
+                    intercept(windowClass.getMethod(name), "window-$name") { chain ->
+                        val result = chain.proceed()
+                        try {
+                            val window = chain.thisObject as View
+                            if (name == "onResume") {
+                                // Personal and Drive entries send the same private event.
+                                // Scope is enforced at the patched button sites; use the
+                                // resumed window only to resolve their current Activity.
+                                current = WeakReference(window)
+                            } else if (current.get() === window) {
+                                current.clear()
+                                ModuleSettingsDialog.dismiss()
+                            }
+                        } catch (error: Throwable) {
+                            failure("ENTRY_LIFECYCLE_FAILED", error)
                         }
-                    } catch (error: Throwable) {
-                        failure("ENTRY_LIFECYCLE_FAILED", error)
+                        result
                     }
-                    result
                 }
             }
-            // This exact class handles com.quark.flutter/method/ut, verified in MT.
-            // The patched close callback uses an existing spm string as a distinct
-            // component. Consume it here before the host's analytics handler.
-            intercept(
-                utClass.getMethod("onMethodCall", callClass, resultClass), "entry-message",
-            ) { chain ->
-                val call = chain.getArg(0)
-                val arguments = callArguments.get(call) as? Map<*, *>
-                val ours = prepared != null && callMethod.get(call) == "commitut" &&
-                        arguments != null && arguments["pageName"] == QuarkAotPatch.EVENT_PAGE &&
-                        arguments["comName"] == QuarkAotPatch.EVENT_MARKER &&
-                        (arguments["eventId"] as? Number)?.toInt() == 2101
-                if (!ours) {
-                    chain.proceed()
-                } else {
-                    // Match the host's normal success reply without forwarding the event.
-                    try {
-                        success.invoke(chain.getArg(1), true)
-                    } catch (error: Throwable) {
-                        failure("ENTRY_REPLY_FAILED", error)
-                    }
-                    mainHandler.post { openDialog() }
-                    null
-                }
-            }
+            installMessageBridge()
+            handles += initialization.install()
             intercept(
                 jniClass.getMethod(
                     "init", Context::class.java, String::class.java, String::class.java,
@@ -111,15 +105,7 @@ internal class EntryHook(
                         check(flags.any { it.startsWith(AOT_ARGUMENT) }) {
                             "Host did not supply an AOT library argument"
                         }
-                        val startupSettings = try {
-                            ModuleSettings.fromHost(context).snapshot()
-                        } catch (error: RuntimeException) {
-                            failure("SETTINGS_READ_FAILED; popup blocking disabled", error)
-                            ModuleSettings.Snapshot()
-                        }
-                        val candidate = QuarkAotPatch.prepare(
-                            context, module.moduleApplicationInfo, startupSettings,
-                        )
+                        val candidate = initialization.prepared(context)
                         // Validate the asset mechanism before enabling the Dart patch.
                         val originalAssets = context.assets
                         val entryAssets = QuarkAotPatch.withEntryAsset(originalAssets, candidate)
@@ -131,15 +117,20 @@ internal class EntryHook(
                                 .toTypedArray()
                         }
                         prepared = candidate
-                        popupDiagnostics = startupSettings.popupDiagnostics
+                        module.record(Log.INFO, ModuleMain.TAG,
+                            "AOT_RESOLVED cache=${candidate.fromCache} entries=${candidate.entries.joinToString()} popups=${candidate.popupPatches.applied.joinToString()}")
+                        if (candidate.rejectedEntries.isNotEmpty()) {
+                            warn("ENTRY_AOT_REJECTED entries=${candidate.rejectedEntries.joinToString()}")
+                        }
+                        detailedLogging = preparedSettings.detailedLogging
                         val patches = candidate.popupPatches
                         if (patches.rejected.isNotEmpty()) {
                             warn("POPUP_PATCH_REJECTED rules=${patches.rejected.joinToString()}; entry preserved")
                         }
-                        if (popupDiagnostics) {
+                        if (detailedLogging) {
                             val rules = patches.applied.joinToString()
-                            module.log(Log.INFO, ModuleMain.TAG,
-                                "POPUP_AOT_PREPARED rules=$rules master=${startupSettings.popupBlocking}")
+                            module.detail(
+                                "POPUP_AOT_PREPARED rules=$rules master=${preparedSettings.popupBlocking}")
                         }
                     }
                 } catch (error: Throwable) {
@@ -174,6 +165,80 @@ internal class EntryHook(
         }
     }
 
+    private fun installMessageBridge() {
+        try {
+            val channel = Class.forName("io.flutter.plugin.common.MethodChannel", false, loader)
+            val handler = Class.forName($$"io.flutter.plugin.common.MethodChannel$MethodCallHandler", false, loader)
+            // Identify the registered channel, not an obfuscated host handler class.
+            val name = channel.declaredFields.single {
+                it.type == String::class.java && !Modifier.isStatic(it.modifiers)
+            }.apply { isAccessible = true }
+            intercept(channel.getMethod("setMethodCallHandler", handler), "channel-registration") { chain ->
+                val delegate = chain.getArg(0)
+                var supplied: Array<Any?>? = null
+                if (delegate != null && name.get(chain.thisObject) == UT_CHANNEL) {
+                    try {
+                        val alreadyWrapped = Proxy.isProxyClass(delegate.javaClass) &&
+                                Proxy.getInvocationHandler(delegate) is EntryChannelHandler
+                        if (!alreadyWrapped) {
+                            val proxy = Proxy.newProxyInstance(handler.classLoader, arrayOf(handler), EntryChannelHandler(delegate))
+                            supplied = chain.args.toTypedArray().also { it[0] = proxy }
+                            module.record(Log.INFO, ModuleMain.TAG, "ENTRY_BRIDGE_READY channel=ut")
+                        }
+                    } catch (error: Exception) {
+                        failure("ENTRY_BRIDGE_WRAP_FAILED", error)
+                    }
+                }
+                val arguments = supplied
+                if (arguments == null) chain.proceed() else chain.proceed(arguments)
+            }
+            bridgeAvailable = true
+        } catch (error: Exception) {
+            bridgeAvailable = false
+            failure("ENTRY_BRIDGE_UNAVAILABLE; Dart popup rules remain independent", error)
+        }
+    }
+
+    private inner class EntryChannelHandler(private val delegate: Any) : InvocationHandler {
+        override fun invoke(proxy: Any, method: Method, args: Array<out Any?>?): Any? {
+            if (method.declaringClass == Any::class.java) return when (method.name) {
+                "equals" -> args?.singleOrNull() === proxy
+                "hashCode" -> System.identityHashCode(proxy)
+                "toString" -> "PureQuark UT channel handler"
+                else -> method.invoke(delegate, *(args ?: emptyArray()))
+            }
+            if (method.name == "onMethodCall" && args?.size == 2) {
+                val call = args[0]
+                val reply = args[1]
+                if (call != null && reply != null && consumeEntryMessage(call, reply)) return null
+            }
+            try {
+                return method.invoke(delegate, *(args ?: emptyArray()))
+            } catch (error: InvocationTargetException) {
+                throw error.targetException
+            }
+        }
+    }
+
+    private fun consumeEntryMessage(call: Any, reply: Any): Boolean {
+        val arguments = callArguments.get(call) as? Map<*, *>
+        PopupDiagnosticsHook.observeUt(callMethod.get(call), arguments)
+        val ours = prepared?.entries?.contains(AotPlan.PERSONAL) == true &&
+                callMethod.get(call) == "commitut" && arguments != null &&
+                arguments["pageName"] == QuarkAotPatch.EVENT_PAGE &&
+                arguments["comName"] == QuarkAotPatch.EVENT_MARKER &&
+                (arguments["eventId"] as? Number)?.toInt() == 2101
+        if (!ours) return false
+        try {
+            success.invoke(reply, true)
+        } catch (error: Exception) {
+            failure("ENTRY_REPLY_FAILED", error)
+        }
+        module.record(Log.INFO, ModuleMain.TAG, "MODULE_ENTRY_CLICK")
+        mainHandler.post { openDialog() }
+        return true
+    }
+
     private fun entryAssetArguments(
         chain: XposedInterface.Chain,
         index: Int,
@@ -187,11 +252,12 @@ internal class EntryHook(
                 )
                 null
             } else {
-                if (popupDiagnostics && !popupMappingReported) {
+                if (detailedLogging && !popupMappingReported) {
                     popupMappingReported = true
-                    module.log(Log.INFO, ModuleMain.TAG,
+                    module.detail(
                         "POPUP_AOT_MAPPED rules=${candidate.popupPatches.applied.joinToString()}")
                 }
+                if (candidate.entries.isEmpty()) return null
                 val original = chain.getArg(index) as AssetManager
                 val replacement = assetManagers[original]
                     ?: QuarkAotPatch.withEntryAsset(original, candidate).also {
@@ -247,14 +313,15 @@ internal class EntryHook(
     }
 
     private fun warn(message: String) {
-        module.log(Log.WARN, ModuleMain.TAG, message)
+        module.record(Log.WARN, ModuleMain.TAG, message)
     }
 
     private fun failure(message: String, error: Throwable) {
-        module.log(Log.ERROR, ModuleMain.TAG, message, error)
+        module.record(Log.ERROR, ModuleMain.TAG, message, error)
     }
 
     private companion object {
         const val AOT_ARGUMENT = "--aot-shared-library-name="
+        const val UT_CHANNEL = "com.quark.flutter/method/ut"
     }
 }

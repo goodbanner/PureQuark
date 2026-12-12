@@ -23,6 +23,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.ImageButton
+import android.widget.ArrayAdapter
+import android.widget.CheckedTextView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -39,7 +41,7 @@ internal object SettingsComponents {
         context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
                 Configuration.UI_MODE_NIGHT_YES
 
-    private fun colors(context: Context): Colors = if (isNight(context)) {
+    internal fun colors(context: Context): Colors = if (isNight(context)) {
         Colors(0xFFECEDF0.toInt(), 0xB8ECEDF0.toInt(), 0xFF7FB0FF.toInt(), 0xFF17181B.toInt())
     } else {
         Colors(0xFF14171C.toInt(), 0xB3161A22.toInt(), 0xFF4C87F7.toInt(), 0xFFF5F6F8.toInt())
@@ -55,13 +57,15 @@ internal object SettingsComponents {
 
     fun body(context: Context): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(context, 20), dp(context, 8), dp(context, 20), dp(context, 12))
+        setPadding(dp(context, 20), dp(context, 10), dp(context, 20), dp(context, 10))
     }
 
     fun section(context: Context, value: String, colors: Colors): TextView =
-        text(context, value, 13f, colors.accent).apply {
+        text(context, value, 12.5f, colors.accent).apply {
+            includeFontPadding = false
+            letterSpacing = 0.04f
             setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-            setPadding(0, dp(context, 10), 0, dp(context, 4))
+            setPadding(0, dp(context, 14), 0, dp(context, 7))
         }
 
     fun note(context: Context, value: String, colors: Colors): TextView =
@@ -180,6 +184,7 @@ internal object SettingsComponents {
         title: String,
         subtitle: String,
         onDismiss: (AlertDialog) -> Unit,
+        onDone: (() -> Unit)? = null,
         content: (Context, Colors) -> View,
     ): AlertDialog {
         check(!activity.isFinishing && !activity.isDestroyed) { "Activity is no longer available" }
@@ -199,7 +204,75 @@ internal object SettingsComponents {
         }
         val scroll = ScrollView(context).apply { addView(content(context, colors)) }
         val dialog = builder.setCustomTitle(heading).setView(scroll)
-            .setPositiveButton("完成") { target, _ -> target.dismiss() }.create()
+            .setPositiveButton(if (onDone == null) "完成" else "保存并重启") { target, _ ->
+                target.dismiss()
+                onDone?.invoke()
+            }.create()
+        return showDialog(activity, dialog, colors, onDismiss)
+    }
+
+    /** PureDuPan's default-startup-tab interaction: a single-choice list and Done. */
+    fun showSingleChoice(
+        activity: Activity,
+        title: String,
+        choices: List<String>,
+        selected: Int,
+        editable: Boolean,
+        onSave: (Int) -> Boolean,
+        onDismiss: (AlertDialog) -> Unit,
+    ): AlertDialog {
+        require(selected in choices.indices)
+        val theme = if (isNight(activity)) android.R.style.Theme_DeviceDefault_Dialog_Alert
+        else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        val builder = AlertDialog.Builder(activity, theme)
+        val context = builder.context
+        val colors = colors(context)
+        val adapter = object : ArrayAdapter<String>(
+            context, android.R.layout.simple_list_item_single_choice, choices,
+        ) {
+            override fun areAllItemsEnabled(): Boolean = editable
+            override fun isEnabled(position: Int): Boolean = editable
+
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                (super.getView(position, convertView, parent) as CheckedTextView).apply {
+                    setTextColor(colors.primary)
+                    checkMarkTintList = ColorStateList(
+                        arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                        intArrayOf(colors.accent, colors.secondary),
+                    )
+                    isEnabled = editable
+                }
+        }
+        var accepted = selected
+        val dialog = builder.setTitle(title)
+            .setSingleChoiceItems(adapter, selected) { target, which ->
+                if (which != accepted) {
+                    val saved = try {
+                        editable && onSave(which)
+                    } catch (_: RuntimeException) {
+                        false
+                    }
+                    if (saved) accepted = which else {
+                        (target as AlertDialog).listView.setItemChecked(accepted, true)
+                        Toast.makeText(context, "保存失败，请重新尝试", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setPositiveButton("完成", null)
+            .create()
+        return showDialog(activity, dialog, colors, onDismiss)
+    }
+
+    @android.annotation.SuppressLint("DiscouragedApi") // AlertDialog's title panel has no public R id.
+    internal fun showDialog(
+        activity: Activity,
+        dialog: AlertDialog,
+        colors: Colors,
+        onDismiss: (AlertDialog) -> Unit,
+        animate: Boolean = true,
+    ): AlertDialog {
+        check(!activity.isFinishing && !activity.isDestroyed) { "Activity is no longer available" }
+        val context = dialog.context
         dialog.setOwnerActivity(activity)
         dialog.setCanceledOnTouchOutside(true)
         val ownerActivity = activity
@@ -208,7 +281,8 @@ internal object SettingsComponents {
                 if (activity === ownerActivity) dialog.dismiss()
             }
             override fun onActivityStopped(activity: Activity) {
-                if (activity === ownerActivity) dialog.dismiss()
+                // Recents/Home stops an Activity without destroying its window owner.
+                if (activity === ownerActivity && activity.isFinishing) dialog.dismiss()
             }
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
             override fun onActivityStarted(activity: Activity) = Unit
@@ -237,11 +311,17 @@ internal object SettingsComponents {
                 minOf(dp(context, 560), maxOf(1, available - dp(context, 24))),
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
-                setTextColor(colors.accent)
-                minHeight = dp(context, 48)
+            for (id in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)) {
+                dialog.getButton(id)?.apply {
+                    setTextColor(colors.accent)
+                    minHeight = dp(context, 48)
+                    minimumHeight = dp(context, 48)
+                    setPadding(paddingLeft, 0, paddingRight, 0)
+                }
             }
-            if (ValueAnimator.areAnimatorsEnabled()) {
+            val titleId = context.resources.getIdentifier("alertTitle", "id", "android")
+            window.findViewById<TextView>(titleId)?.textSize = 20f
+            if (animate && ValueAnimator.areAnimatorsEnabled()) {
                 val decor = window.decorView
                 decor.alpha = 0f
                 decor.translationY = dp(context, 10).toFloat()

@@ -1,9 +1,9 @@
-package com.purequark.app.feature.video
+package com.purequark.app.feature.video.diagnostics
 
+import com.purequark.app.feature.video.VideoHookGroup
+import com.purequark.app.feature.video.options.VideoOptionsHook
 import android.net.Uri
 import android.os.SystemClock
-import android.util.Log
-import com.purequark.app.hook.ModuleMain
 import java.lang.ref.WeakReference
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -442,19 +442,20 @@ internal class VideoPlaybackDiagnostics(private val hooks: VideoHookGroup) {
             action()
         } catch (error: Throwable) {
             if (warned.compareAndSet(false, true)) {
-                runCatching { event("OBSERVER_GAP", "type=${token(error.javaClass.simpleName)}") }
+                try { event("OBSERVER_GAP", "type=${token(error.javaClass.simpleName)}") } catch (_: Throwable) { /* Observation is optional. */ }
             }
         }
     }
 
     private fun event(name: String, details: String) {
+        if (hooks.scanOnly) return
         val count = lines.incrementAndGet()
         if (count <= LINE_LIMIT) {
-            hooks.module.log(Log.INFO, ModuleMain.TAG,
+            hooks.module.detail(
                 "VIDEO_$name tMs=${SystemClock.elapsedRealtime() - started} $details")
         }
         if (count == LINE_LIMIT) {
-            hooks.module.log(Log.INFO, ModuleMain.TAG, "VIDEO_LIMIT reached=$LINE_LIMIT")
+            hooks.module.detail("VIDEO_LIMIT reached=$LINE_LIMIT")
         }
     }
 

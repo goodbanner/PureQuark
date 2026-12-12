@@ -37,7 +37,7 @@ internal class PopupWebHook(
             }
             chain.proceed()
         }
-        if (settings.popupDiagnostics) {
+        if (settings.detailedLogging) {
             try {
                 installConsoleRelay()
             } catch (error: Exception) {
@@ -84,7 +84,7 @@ internal class PopupWebHook(
                 } else {
                     val existing = original as? String ?: ""
                     if (existing.contains(PopupWebScript.MARKER)) original else {
-                        if (settings.popupDiagnostics) hooks.report("POPUP_WEB_INJECTED stage=head")
+                        if (settings.detailedLogging) hooks.report("POPUP_WEB_INJECTED stage=head")
                         html + existing
                     }
                 }

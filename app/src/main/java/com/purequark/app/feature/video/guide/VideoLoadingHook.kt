@@ -1,16 +1,19 @@
-package com.purequark.app.feature.video
+package com.purequark.app.feature.video.guide
+
+import com.purequark.app.feature.video.VideoHookGroup
+import com.purequark.app.compat.DexLocator
+import com.purequark.app.compat.VideoGuideTargets
 
 /** Skip only the guide branches inside W0; retain the host's ordinary onStart path. */
 internal class VideoLoadingHook(private val hooks: VideoHookGroup) {
     private val selectingGuide = ThreadLocal<Boolean>()
 
     fun install() {
-        val layout = VideoOptionsHook.LAYOUT
-        val start = hooks.method(layout, "W0", "boolean", "boolean")
-        val data = hooks.method(layout, "getCloudPlayLoadingData")
-        val manager = hooks.method("com.ucpro.feature.video.cloud.playguide.b", "k")
-        check(data.returnType.name == "com.ucpro.feature.video.cloud.playguide.CloudPlayLoadingData")
-        check(manager.returnType == Boolean::class.javaPrimitiveType)
+        val locator = DexLocator.current() ?: error("Dex locator has not been initialized")
+        val targets = locator.batch { VideoGuideTargets.resolve(locator) }
+        val start = targets.start
+        val data = targets.data
+        val manager = targets.enabled
 
         hooks.hook(start) { chain ->
             val previous = selectingGuide.get()

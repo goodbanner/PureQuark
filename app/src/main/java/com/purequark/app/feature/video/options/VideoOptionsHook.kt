@@ -1,77 +1,15 @@
-package com.purequark.app.feature.video
+package com.purequark.app.feature.video.options
 
-import android.annotation.SuppressLint
-import android.app.Application
-import android.content.Context
-import android.util.Log
-import com.purequark.app.config.ModuleSettings
-import com.purequark.app.hook.ModuleMain
-import io.github.libxposed.api.XposedInterface
+import com.purequark.app.feature.video.VideoHookGroup
 import java.lang.reflect.Method
 
-/** Quark 10.22.5.1200 only. Server responses and request rights are never rewritten. */
-internal class VideoOptionsHook(
-    private val module: ModuleMain,
-    private val loader: ClassLoader,
-) {
-    private var configured = false
+/** Host option scopes; startup orchestration lives in VideoFeature. */
+internal class VideoOptionsHook {
     private val qualityPanel = ThreadLocal<Boolean>()
     private val qualityCheck = ThreadLocal<Boolean>()
     private val audioPanel = ThreadLocal<Boolean>()
     private val audioCheck = ThreadLocal<Boolean>()
-
-    fun install() {
-        val hooks = VideoHookGroup(module, loader, "config")
-        @SuppressLint("DiscouragedPrivateApi", "PrivateApi")
-        val attach = Application::class.java.getDeclaredMethod("attach", Context::class.java)
-        hooks.hook(attach) { chain ->
-            val context = chain.getArg(0) as? Context
-            if (context?.packageName == ModuleMain.HOST && !configured) {
-                configured = true
-                configure(context)
-            }
-            chain.proceed()
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun configure(context: Context) {
-        try {
-            if (context.packageManager.getPackageInfo(ModuleMain.HOST, 0).versionName != "10.22.5.1200") {
-                module.log(Log.WARN, ModuleMain.TAG, "VIDEO_UNSUPPORTED; player unchanged")
-                return
-            }
-            val config = ModuleSettings.fromHost(context).snapshot()
-            if (config.videoDiagnostics) {
-                installGroup("diagnostics") { VideoPlaybackDiagnostics(it).install() }
-            }
-            if (config.videoOptions) {
-                installGroup("options") {
-                    installOptions(it)
-                    installGroup("badges", ::installBadges)
-                }
-            }
-            if (config.skipVideoGuide) {
-                installGroup("guide") { VideoLoadingHook(it).install() }
-            }
-        } catch (error: Exception) {
-            module.log(Log.ERROR, ModuleMain.TAG, "VIDEO_CONFIG_FAILED type=${error.javaClass.simpleName}")
-        }
-    }
-
-    private fun installGroup(name: String, install: (VideoHookGroup) -> Unit) {
-        val hooks = VideoHookGroup(module, loader, name)
-        try {
-            install(hooks)
-            module.log(Log.INFO, ModuleMain.TAG, "VIDEO_INSTALLED group=$name revision=1")
-        } catch (error: Throwable) {
-            hooks.rollback()
-            module.log(Log.ERROR, ModuleMain.TAG,
-                "VIDEO_INSTALL_FAILED group=$name type=${error.javaClass.simpleName}")
-        }
-    }
-
-    private fun installOptions(hooks: VideoHookGroup) {
+    fun install(hooks: VideoHookGroup) {
         val resolution = "$VIDEO.model.Resolution"
         val store = "com.quark.kmp.base.kmp_base.mvi.Store"
         val continuation = "kotlin.coroutines.e"
@@ -124,7 +62,7 @@ internal class VideoOptionsHook(
         hooks.hook(filterMember) { true }
     }
 
-    private fun installBadges(hooks: VideoHookGroup) {
+    fun installBadges(hooks: VideoHookGroup) {
         val optionBadge = ThreadLocal<Boolean>()
         val resolutionAdapter = "com.ucpro.feature.player.ui.view.resolution.IntelligentCinemaResolutionAdapter"
         val audioAdapter = "com.ucpro.feature.player.ui.view.resolution.IntelligentCinemaAudioAdapter"
@@ -183,40 +121,5 @@ internal class VideoOptionsHook(
         const val PANEL = "com.ucpro.feature.player.panel.ExtendPanelHelper"
         const val FILTER = "com.ucpro.feature.player.clouddrvie.stylefilter.k"
         const val LAYOUT = $$"com.ucpro.feature.player.clouddrvie.CDMediaPlayer$MediaPlayerItemLayout"
-    }
-}
-
-/** One independently reversible installation group; no global reflection hooks. */
-internal class VideoHookGroup(
-    val module: ModuleMain,
-    val loader: ClassLoader,
-    private val name: String,
-) {
-    private val handles = mutableListOf<XposedInterface.HookHandle>()
-
-    fun type(name: String): Class<*> = when (name) {
-        "boolean" -> Boolean::class.javaPrimitiveType!!
-        "int" -> Int::class.javaPrimitiveType!!
-        "long" -> Long::class.javaPrimitiveType!!
-        else -> Class.forName(name, false, loader)
-    }
-
-    fun method(owner: String, name: String, vararg parameters: String): Method =
-        type(owner).getDeclaredMethod(name, *parameters.map(::type).toTypedArray())
-            .apply { isAccessible = true }
-
-    @Synchronized
-    fun hook(method: Method, action: (XposedInterface.Chain) -> Any?) {
-        method.isAccessible = true
-        handles += module.hook(method)
-            .setId("purequark.video.$name.${handles.size}")
-            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-            .intercept { chain -> action(chain) }
-    }
-
-    @Synchronized
-    fun rollback() {
-        handles.asReversed().forEach { runCatching { it.unhook() } }
-        handles.clear()
     }
 }

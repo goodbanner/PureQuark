@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.os.Looper
 import com.purequark.app.config.ModuleSettings
 import com.purequark.app.ui.components.SettingsComponents
+import com.purequark.app.ui.components.DebugUi
 import java.lang.ref.WeakReference
 
 /** Native host-context settings. The launcher can only open an explicit read-only preview. */
@@ -22,9 +23,11 @@ object ModuleSettingsDialog {
             activity,
             title = "模块设置",
             subtitle = if (preview) "PUREQUARK / 只读预览" else "PUREQUARK",
+            onDone = if (preview) null else ({ SettingsDebugActions.restart(activity) }),
             onDismiss = { dismissed ->
                 if (active.get() === dismissed) {
                     active.clear()
+                    DebugUi.closeAll()
                     child.get()?.dismiss()
                     child.clear()
                 }
@@ -57,7 +60,34 @@ object ModuleSettingsDialog {
             )
             popupControl = popupRow
             body.addView(popupRow.view)
+            body.addView(SettingsComponents.section(context, "外观", colors))
+            body.addView(ThemeSettingsControl.create(context, colors, settings) {
+                val parent = active.get()
+                if (parent?.isShowing == true && child.get()?.isShowing != true) {
+                    child = WeakReference(ThemeSettingsControl.show(
+                        activity, parent, settings,
+                        onDismiss = { dismissed ->
+                            if (child.get() === dismissed) child.clear()
+                        },
+                    ))
+                }
+            })
             body.addView(SettingsComponents.section(context, "拓展功能", colors))
+            body.addView(SettingsComponents.switchRow(
+                context, colors,
+                title = "下载增强",
+                description = "启用多线程下载以及外部下载器",
+                checked = settings?.snapshot()?.downloadEnhance ?: false,
+                editable = settings != null,
+                onSave = { settings?.setEnabled(ModuleSettings.KEY_DOWNLOAD_ENHANCE, it) == true },
+                onAction = {
+                    val parent = active.get()
+                    if (parent?.isShowing == true && child.get()?.isShowing != true) {
+                        child = WeakReference(DownloadSettingsDialog.show(activity, parent,
+                            onDismiss = { dismissed -> if (child.get() === dismissed) child.clear() }))
+                    }
+                },
+            ))
             body.addView(SettingsComponents.switchRow(
                 context, colors,
                 title = "伪装平板设备",
@@ -83,25 +113,10 @@ object ModuleSettingsDialog {
                 onSave = { settings?.setEnabled(ModuleSettings.KEY_SKIP_VIDEO_GUIDE, it) == true },
             ))
             body.addView(SettingsComponents.section(context, "调试", colors))
-            body.addView(SettingsComponents.switchRow(
-                context, colors,
-                title = "弹窗诊断",
-                description = "记录弹窗来源和显示事件",
-                checked = settings?.snapshot()?.popupDiagnostics ?: false,
-                editable = settings != null,
-                onSave = { settings?.setEnabled(ModuleSettings.KEY_POPUP_DIAGNOSTICS, it) == true },
-            ))
-            body.addView(SettingsComponents.switchRow(
-                context, colors,
-                title = "视频播放诊断",
-                description = "记录画质切换和播放结果",
-                checked = settings?.snapshot()?.videoDiagnostics ?: false,
-                editable = settings != null,
-                onSave = { settings?.setEnabled(ModuleSettings.KEY_VIDEO_DIAGNOSTICS, it) == true },
-            ))
+            DebugSettingsRegistry.addTo(activity,context,body,settings) { active.get() }
             body.addView(SettingsComponents.note(
                 context,
-                if (preview) "请在夸克内打开模块设置" else "修改自动保存，重启夸克后生效",
+                if (preview) "请在夸克内打开模块设置" else "修改自动保存，点击保存并重启后应用",
                 colors,
             ))
             body
@@ -110,6 +125,7 @@ object ModuleSettingsDialog {
     }
 
     fun dismiss() {
+        DebugUi.closeAll()
         child.get()?.dismiss()
         child.clear()
         active.get()?.dismiss()
