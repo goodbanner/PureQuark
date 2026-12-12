@@ -8,7 +8,7 @@ import java.lang.reflect.Field
 import java.lang.reflect.Modifier
 
 /** Semantic DEX lookup with source-field and public Apollo ABI validation. */
-internal class SubtitlePlayerTargets(dex: DexLocator) {
+internal class SubtitlePlayerTargets(private val dex: DexLocator) {
     val panel: Method = dex.resolve("subtitle.probe.panel.v1", { method ->
         val params = method.parameterTypes
         !Modifier.isStatic(method.modifiers) && method.returnType == Void.TYPE &&
@@ -60,14 +60,16 @@ internal class SubtitlePlayerTargets(dex: DexLocator) {
     }
     // Read the fields actually supplied by prepareAsync to nativePrepare, rather
     // than retaining version-specific private field names or stale URL arguments.
-    private val sourceFields: List<Field> = dex.query { bridges ->
+    private fun sourceField(key: String, accepts: (Field) -> Boolean): Field = dex.resolveField(key, { field ->
+        field.declaringClass == owner && !Modifier.isStatic(field.modifiers) && accepts(field)
+    }) { bridges ->
         bridges.asSequence().mapNotNull { it.getMethodData(prepare) }.flatMap { it.usingFields.asSequence() }
             .filter { it.usingType.isRead() }.mapNotNull {
                 runCatching { it.field.getFieldInstance(checkNotNull(owner.classLoader)) }.getOrNull()
-            }.distinct().filter { it.declaringClass == owner && !Modifier.isStatic(it.modifiers) }.toList()
+            }.distinct().toList()
     }
-    private val source: Field = sourceFields.single { it.type == String::class.java }.apply { isAccessible = true }
-    private val headers: Field = sourceFields.single { Map::class.java.isAssignableFrom(it.type) }.apply { isAccessible = true }
+    private val source: Field = sourceField("subtitle.player.source.v1") { it.type == String::class.java }
+    private val headers: Field = sourceField("subtitle.player.headers.v1") { Map::class.java.isAssignableFrom(it.type) }
     fun source(player: Any): SubtitleMediaSource = SubtitleMediaSource.create(source.get(player), headers.get(player))
     val position: Method = owner.getMethod("getCurrentPosition").also { check(it.returnType == Integer.TYPE) }
     val duration: Method = owner.getMethod("getDuration").also { check(it.returnType == Integer.TYPE) }

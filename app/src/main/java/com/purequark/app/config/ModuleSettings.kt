@@ -16,6 +16,7 @@ internal class ModuleSettings private constructor(private val preferences: Share
         val tabletIdentity: Boolean = false,
         val videoOptions: Boolean = false,
         val skipVideoGuide: Boolean = false,
+        val bilingualSubtitles: Boolean = false,
         val downloadEnhance: Boolean = false,
         val themeMode: ThemeMode = ThemeMode.SYSTEM,
         val themeLocking: Boolean = false,
@@ -30,6 +31,7 @@ internal class ModuleSettings private constructor(private val preferences: Share
         tabletIdentity = readBoolean(KEY_TABLET_IDENTITY),
         videoOptions = readBoolean(KEY_VIDEO_OPTIONS),
         skipVideoGuide = readBoolean(KEY_SKIP_VIDEO_GUIDE),
+        bilingualSubtitles = readBoolean(KEY_BILINGUAL_SUBTITLES),
         downloadEnhance = readBoolean(KEY_DOWNLOAD_ENHANCE),
         themeMode = readThemeMode(),
         themeLocking = readThemeLocking(),
@@ -231,11 +233,13 @@ internal class ModuleSettings private constructor(private val preferences: Share
         const val KEY_TABLET_IDENTITY = "extension.drive.tablet_identity"
         const val KEY_VIDEO_OPTIONS = "extension.video.options"
         const val KEY_SKIP_VIDEO_GUIDE = "extension.video.skip_guide"
+        const val KEY_BILINGUAL_SUBTITLES = "extension.video.bilingual_subtitles"
         const val KEY_DOWNLOAD_ENHANCE = "extension.download.enabled"
         private const val LEGACY_VIDEO_LOGGING = "diagnostics.video.playback"
         private val OTHER_KEYS = setOf(
             KEY_POPUP_BLOCKING, KEY_DETAILED_LOGGING, KEY_TABLET_IDENTITY,
-            KEY_VIDEO_OPTIONS, KEY_SKIP_VIDEO_GUIDE, KEY_THEME_ENABLED, KEY_DOWNLOAD_ENHANCE,
+            KEY_VIDEO_OPTIONS, KEY_SKIP_VIDEO_GUIDE, KEY_BILINGUAL_SUBTITLES,
+            KEY_THEME_ENABLED, KEY_DOWNLOAD_ENHANCE,
         )
         val STRING_KEYS = setOf(KEY_THEME_MODE)
         val ALL_KEYS: Set<String> = PopupRules.keys + OTHER_KEYS + STRING_KEYS

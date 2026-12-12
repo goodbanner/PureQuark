@@ -4,17 +4,11 @@ import android.util.Log
 import android.content.Context
 import com.purequark.app.debug.ModuleLog
 import com.purequark.app.debug.StartupPerformance
-import com.purequark.app.compat.DexLocator
 import com.purequark.app.compat.DexScanRuntime
 import com.purequark.app.ui.settings.ModuleSettingsBackupActions
 import com.purequark.app.ui.components.DebugUi
 import com.purequark.app.feature.entry.NativeSettingsEntryHook
 import com.purequark.app.feature.download.DownloadEnhanceHook
-import com.purequark.app.feature.theme.ThemeLockHook
-import com.purequark.app.feature.device.TabletIdentityHook
-import com.purequark.app.feature.popup.PopupDiagnosticsHook
-import com.purequark.app.feature.popup.PopupRuntimeHook
-import com.purequark.app.feature.video.VideoFeature
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
@@ -24,6 +18,7 @@ class ModuleMain : XposedModule() {
     private var processName: String? = null
     private var entry: EntryHook? = null
     private var download: DownloadEnhanceHook? = null
+    private var nativeFeatures: NativeFeatureRuntime? = null
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         processName = param.processName
@@ -51,18 +46,12 @@ class ModuleMain : XposedModule() {
             StartupPerformance.measure(this, "startup.configure") {
                 installFeature("debug_logging") { ModuleLog.initialize(context, moduleApplicationInfo) }
                 StartupPerformance.watchStartup(this)
-                installFeature("debug_scan") { DexScanRuntime.bind(context, param.classLoader, this) }
-                fun installFeatures() {
-                    installFeature("theme") { ThemeLockHook(this, param.classLoader).install(context) }
-                    installFeature("tablet") { TabletIdentityHook(this, param.classLoader).install(context) }
-                    installFeature("video") { VideoFeature(this, param.classLoader).install(context) }
-                    installFeature("popup_runtime") { PopupRuntimeHook(this, param.classLoader).install(context) }
-                    installFeature("popup_diagnostics") { PopupDiagnosticsHook(this, param.classLoader).install(context) }
-                    installFeature("download_enhance") { ensureDownloadEnhance(context, param.classLoader) }
+                val features = NativeFeatureRuntime(this, context.applicationContext ?: context, param.classLoader)
+                nativeFeatures = features
+                installFeature("debug_scan") {
+                    DexScanRuntime.bind(context, param.classLoader, this) { nativeFeatures?.install() }
                 }
-                // Keep early hooks early, but share one lazily opened DexKit session.
-                val dex = DexLocator.current()
-                if (dex == null) installFeatures() else dex.batch { installFeatures() }
+                features.install()
             }
         }
         try {

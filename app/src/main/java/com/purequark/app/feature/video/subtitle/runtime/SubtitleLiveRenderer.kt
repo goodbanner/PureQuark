@@ -74,7 +74,7 @@ internal class SubtitleLiveRenderer(private val hooks: VideoHookGroup, private v
                 if (current.recovery.timedOut(now)) { stop("seek_recovery_timeout"); return }
                 if (current.recovery.ready(position, now) && SubtitlePacketNative.resumeSeek(current.recovery.epoch)) {
                     current.recovery.resumed()
-                    event("SEEK_RESUMED", "epoch=${current.recovery.epoch} positionMs=${position / 1000} deadline=unchanged")
+                    event("SEEK_RESUMED", "epoch=${current.recovery.epoch} positionMs=${position / 1000} lifetime=session")
                 }
                 if (current.helper == null && !current.waitLogged && SystemClock.elapsedRealtime() - current.started > 10_000) {
                     event("WAITING", "reason=host_primary_callback_required"); current.waitLogged = true
@@ -133,7 +133,7 @@ internal class SubtitleLiveRenderer(private val hooks: VideoHookGroup, private v
                     val primaryText = targets.subtitleText.invoke(subtitle) as? String ?: ""
                     val positionUs = current.position().toLong() * 1000
                     if ((primaryText.isNotEmpty() && primaryEnd > primaryStart &&
-                        (positionUs < primaryStart - 2_000_000 || positionUs > primaryEnd + 2_000_000)) ||
+                                (positionUs < primaryStart - 2_000_000 || positionUs > primaryEnd + 2_000_000)) ||
                         (primaryText.isEmpty() && kotlin.math.abs(positionUs - primaryStart) > 2_000_000)) {
                         rejected = true
                         if (current.stale++ < 6) event("STALE", "stage=timestamp positionMs=${positionUs / 1000} epoch=$epoch")
@@ -192,7 +192,7 @@ internal class SubtitleLiveRenderer(private val hooks: VideoHookGroup, private v
         check(session == null) { "previous_renderer_session_active" }
         SubtitlePacketNative.previewOutput(true)
         session = Session(activity, player, position, SubtitlePacketNative.epoch()).apply { lastSample = SystemClock.elapsedRealtime() }
-        event("START", "durationMs=120000 primary=host secondary=native_shared_reader appearance=host")
+        event("START", "lifetime=session timeLimit=none primary=host secondary=native_shared_reader appearance=host")
         main.post(tick)
     }
     fun seek(player: Any, positionMs: Long) {
@@ -237,7 +237,7 @@ internal class SubtitleLiveRenderer(private val hooks: VideoHookGroup, private v
         val primary = primaryAt(current, time)
         val second = current.timeline.at(time)
         return if (second.isEmpty()) primary else if (primary.isEmpty()) second
-            else SpannableStringBuilder(primary).append('\n').append(second)
+        else SpannableStringBuilder(primary).append('\n').append(second)
     }
     private fun refresh(current: Session, time: Long = current.position().toLong() * 1000) {
         val helper = current.helper?.get() ?: return

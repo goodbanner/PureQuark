@@ -28,7 +28,7 @@ internal object SettingsDebugActions {
         }
     }
     fun scan(activity:Activity) {
-        Toast.makeText(activity,if(DexScanRuntime.scan())"DexKit 扫描已开始" else "扫描正在执行，已安排下次启动时重扫",Toast.LENGTH_SHORT).show()
+        Toast.makeText(activity,if(DexScanRuntime.scan())"DexKit 扫描已开始" else "扫描正在执行，完成后将继续全量重扫",Toast.LENGTH_SHORT).show()
     }
     fun copyLogPath(c:Context) {
         val message=try {

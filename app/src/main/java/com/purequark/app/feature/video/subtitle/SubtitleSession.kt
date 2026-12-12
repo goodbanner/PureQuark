@@ -16,7 +16,7 @@ import java.util.concurrent.Executor
 
 /** Per-source intent survives native panel destruction; no Activity/controller is retained. */
 internal class SubtitleSession(private val hooks: VideoHookGroup, private val targets: SubtitlePlayerTargets,
-    private val live: SubtitleLiveRenderer, private val main: Handler, private val worker: Executor) {
+                               private val live: SubtitleLiveRenderer, private val main: Handler, private val worker: Executor) {
     private class Player {
         var generation = 0
         var selected: Int? = null
@@ -39,7 +39,7 @@ internal class SubtitleSession(private val hooks: VideoHookGroup, private val ta
     val secondary: Int? get() = choice?.secondary ?: secondaryIntent
 
     fun install() {
-        SubtitlePacketNative.load(hooks.module)
+        SubtitlePacketNative.requireLoaded()
         live.observePlayer = { player -> remember(player) }
         live.onStopped = { reason ->
             if (!internal) {
@@ -168,8 +168,8 @@ internal class SubtitleSession(private val hooks: VideoHookGroup, private val ta
                 if (host == null || host.isDestroyed || host.isFinishing) { stop("owner_gone"); return@post }
                 val unchanged = runCatching {
                     state.generation == current.generation && targets.source(player).url == source.url &&
-                        tracks(player) == media && (targets.duration.invoke(player) as Int) > 0 &&
-                        (state.selected == null || state.selected == primary)
+                            tracks(player) == media && (targets.duration.invoke(player) as Int) > 0 &&
+                            (state.selected == null || state.selected == primary)
                 }.getOrDefault(false)
                 val armed = if (prepared.startsWith("state=ready") && unchanged) runCatching {
                     SubtitlePacketNative.arm(source.url, media.map { it.index }.toIntArray(),
@@ -188,8 +188,7 @@ internal class SubtitleSession(private val hooks: VideoHookGroup, private val ta
                     fail(host, "原生字幕渲染绑定失败", complete)
                     return@post
                 }
-                event("START", "primary=$primary secondary=$second prototypeDeadlineMs=120000")
-                main.postDelayed({ if (choice === current) stop("prototype_timeout") }, 120_000)
+                event("START", "primary=$primary secondary=$second lifetime=session timeLimit=none")
                 complete(true)
                 onChanged()
             }

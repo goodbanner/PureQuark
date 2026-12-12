@@ -18,7 +18,7 @@ internal object DebugSettingsRegistry {
         val badge=DebugUi.badge(context,"解析状态: ${DexScanRuntime.summary()}") {
             if(enabled)DexKitStatusDialog.show(activity,parent())
         }.apply { isEnabled=enabled }
-        val dex=DebugUi.row(context,"DexKit 解析","模块或宿主更新后会自动后台扫描一次；也可手动执行全量扫描",badge)
+        val dex=DebugUi.row(context,"DexKit 解析","独立于功能开关，后台预解析全部目标；更新后重建缓存，也可手动全量解析",badge)
         body.addView(dex)
         val handler=Handler(Looper.getMainLooper())
         val refresh=object:Runnable {

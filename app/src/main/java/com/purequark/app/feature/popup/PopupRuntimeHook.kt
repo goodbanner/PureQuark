@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import com.purequark.app.compat.CmsTargets
 import com.purequark.app.compat.DexLocator
+import com.purequark.app.compat.DexResolutionDeferred
+import com.purequark.app.compat.DexScanRuntime
 import com.purequark.app.config.ModuleSettings
 import com.purequark.app.hook.ModuleMain
 import io.github.libxposed.api.XposedInterface
@@ -11,11 +13,10 @@ import java.lang.reflect.Method
 
 /** Native CMS and webpage rules use the same startup snapshot as other features. */
 internal class PopupRuntimeHook(private val module: ModuleMain, private val loader: ClassLoader) {
-    private var configured = false
+    private val installed = mutableSetOf<String>()
 
     fun install(context: Context) {
-        if (configured || context.packageName != ModuleMain.HOST) return
-        configured = true
+        if (context.packageName != ModuleMain.HOST) return
         try {
             configure(context)
         } catch (error: Exception) {
@@ -60,12 +61,19 @@ internal class PopupRuntimeHook(private val module: ModuleMain, private val load
     }
 
     private fun installGroup(name: String, install: (PopupHookGroup) -> Unit) {
+        if (name in installed) return
         val hooks = PopupHookGroup(module, name)
         try {
             install(hooks)
+            installed += name
             hooks.report("POPUP_RUNTIME_INSTALLED group=$name revision=2")
         } catch (error: Throwable) {
             hooks.rollback()
+            if (error is DexResolutionDeferred) {
+                DexScanRuntime.awaitTarget("popup.$name")
+                hooks.report("POPUP_RUNTIME_DEFERRED group=$name", Log.INFO)
+                return
+            }
             hooks.report("POPUP_RUNTIME_FAILED group=$name type=${error.javaClass.simpleName}", Log.WARN)
         }
     }

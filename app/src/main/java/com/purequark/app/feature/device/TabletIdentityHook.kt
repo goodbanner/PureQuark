@@ -1,7 +1,6 @@
 package com.purequark.app.feature.device
 
 import android.content.Context
-import android.util.Log
 import com.purequark.app.compat.DexLocator
 import com.purequark.app.compat.SubtitleSizeTargets
 import com.purequark.app.compat.TabletTargets
@@ -31,7 +30,6 @@ internal class TabletIdentityHook(
 
     fun install(context: Context) {
         if (configured || context.packageName != ModuleMain.HOST) return
-        configured = true
         if (!ModuleSettings.fromHost(context).snapshot().tabletIdentity) return
         runCatching { installTargets(context) }.onFailure { error ->
             enabled = false
@@ -39,7 +37,7 @@ internal class TabletIdentityHook(
                 try { handle.unhook() } catch (_: Throwable) { /* Continue rollback. */ }
             }
             handles.clear()
-            module.record(Log.WARN, ModuleMain.TAG, "TABLET_TARGETS_UNRESOLVED", error)
+            throw error
         }
     }
 
@@ -108,6 +106,7 @@ internal class TabletIdentityHook(
             }
         }
         enabled = true
+        configured = true
         module.detail("SUBTITLE_SIZE_INSTALLED revision=1 scopes=${sizes.size} policy=host_device_check sizeSettings=unchanged")
     }
 

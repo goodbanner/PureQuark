@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import android.util.Log
 import com.purequark.app.compat.DexLocator
+import com.purequark.app.compat.DexResolutionDeferred
 import com.purequark.app.config.ModuleSettings
 import com.purequark.app.hook.ModuleMain
 import io.github.libxposed.api.XposedInterface
@@ -16,14 +17,18 @@ internal class ThemeLockHook(private val module: ModuleMain, private val loader:
 
     fun install(context: Context) {
         if (configured || context.packageName != ModuleMain.HOST) return
-        configured = true
         runCatching { configure(context) }.onFailure { error ->
             handles.asReversed().forEach { handle ->
                 try { handle.unhook() } catch (_: Throwable) { /* Continue rollback. */ }
             }
             handles.clear()
+            if (error is DexResolutionDeferred) {
+                status = "主题目标待后台解析，完成后自动安装"
+                throw error
+            }
             status = "主题初始化失败：${error.javaClass.simpleName}；查看 THEME_INSTALL_FAILED 日志"
             module.record(Log.WARN, ModuleMain.TAG, "THEME_INSTALL_FAILED", error)
+            throw error
         }
     }
 
@@ -59,6 +64,7 @@ internal class ThemeLockHook(private val module: ModuleMain, private val loader:
         hook(targets.readNight, ThemeTargets.NIGHT_KEY, night, false)
         hook(targets.writeNight, ThemeTargets.NIGHT_KEY, night, true)
         status = "主题已锁定：${mode.title}；已使用 DexKit 校验设置读写链"
+        configured = true
         module.record(Log.INFO, ModuleMain.TAG, "THEME_INSTALLED mode=${mode.value}")
     }
 

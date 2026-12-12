@@ -38,7 +38,7 @@ internal object DexKitStatusDialog {
             } })
             addView(ScrollView(c).apply { isFillViewport=false;addView(root) },LinearLayout.LayoutParams(-1,-2,1f))
         }
-        root.addView(DebugUi.text(c,"每项表示一组关联定位目标。定位成功不代表本次启动已启用功能。",11.5f).apply {
+        root.addView(DebugUi.text(c,"各项独立于功能开关自动预解析。成功仅表示目标定位通过，功能是否启用以对应开关为准。",11.5f).apply {
             setTextColor(DebugUi.muted(c));setPadding(0,0,0,DebugUi.dp(c,12f))
         })
         data class Row(val title: TextView, val state: TextView, val body: TextView)
@@ -77,7 +77,7 @@ internal object DexKitStatusDialog {
                 if(row.body.hasSelection()) { deferred = true; continue }
                 row.state.text=state(item.state)
                 row.state.setTextColor(when(item.state){
-                    "error","not_found" -> if(DebugUi.night(c))0xffff6b6f.toInt() else 0xffd53f43.toInt()
+                    "error","not_found","environment_error" -> if(DebugUi.night(c))0xffff6b6f.toInt() else 0xffd53f43.toInt()
                     "scanning" -> if(DebugUi.night(c))0xfff2b06b.toInt() else 0xffe08a3c.toInt()
                     "success" -> SettingsComponents.colors(c).accent
                     else -> DebugUi.muted(c)
@@ -107,6 +107,6 @@ internal object DexKitStatusDialog {
         handler.postDelayed(update,1000)
     }
     private fun state(value:String):String=when(value){
-        "success"->"成功";"not_found"->"未找到";"error"->"失败";"scanning"->"扫描中";"disabled"->"未启用，可手动解析";else->"待扫描"
+        "success"->"成功";"not_found"->"未找到";"error"->"失败";"environment_error"->"环境异常";"scanning"->"扫描中";else->"待解析"
     }
 }

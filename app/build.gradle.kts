@@ -16,13 +16,14 @@ android {
         applicationId = "com.purequark.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 10
-        versionName = "1.1.8"
+        versionCode = 11
+        versionName = "1.1.9"
 
         ndk {
             abiFilters += "arm64-v8a"
         }
 
+        @Suppress("UnstableApiUsage")
         externalNativeBuild {
             cmake { arguments += "-DANDROID_STL=c++_static" }
         }

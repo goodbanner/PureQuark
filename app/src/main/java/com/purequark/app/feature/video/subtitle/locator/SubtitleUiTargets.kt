@@ -22,13 +22,16 @@ internal class SubtitleUiTargets(dex: DexLocator, val player: SubtitlePlayerTarg
                 it.parameterTypes[4] == Integer.TYPE
     }
     private val controller: Class<*> = inlineConstructor.parameterTypes[3]
-    val mainPanel: Class<*> = dex.query { bridges ->
+    val mainPanel: Class<*> = dex.resolveClass("subtitle.ui.panel.v1", { owner ->
+        ViewGroup::class.java.isAssignableFrom(owner) && owner.declaredFields.any { it.type == inline } &&
+                owner.declaredFields.any { it.type == controller }
+    }) { bridges ->
         with(dex) {
             strings(bridges, "pageStore", "itemStore", "showLevel2Panel").asSequence()
                 .filter { it.name == "<init>" }.map { it.getClassInstance(loader) }
                 .filter { owner -> ViewGroup::class.java.isAssignableFrom(owner) &&
                         owner.declaredFields.any { it.type == inline } && owner.declaredFields.any { it.type == controller } }
-                .distinct().single()
+                .distinct().toList()
         }
     }
     private val panelBase: Class<*> = checkNotNull(mainPanel.superclass)
@@ -67,25 +70,35 @@ internal class SubtitleUiTargets(dex: DexLocator, val player: SubtitlePlayerTarg
     private val adapterSelect = adapterType.declaredMethods.single {
         !Modifier.isStatic(it.modifiers) && it.returnType == java.lang.Boolean.TYPE && it.parameterTypes.toList() == listOf(info)
     }.apply { isAccessible = true }
-    private val shellType = dex.query { bridges ->
+    private val shellType = dex.resolveClass("subtitle.ui.shell.v1", { owner ->
+        panelBase.isAssignableFrom(owner) && owner.declaredConstructors.any {
+            it.parameterTypes.toList() == listOf(Context::class.java)
+        }
+    }) { bridges ->
         with(dex) {
             strings(bridges, "languages", "confirmText", "onConfirm").asSequence()
                 .filter { it.usingStrings.containsAll(listOf("languages", "confirmText", "onConfirm")) }
                 .map { it.getClassInstance(loader) }.filter { panelBase.isAssignableFrom(it) &&
                         it.declaredConstructors.any { ctor -> ctor.parameterTypes.toList() == listOf(Context::class.java) } }
-                .distinct().single()
+                .distinct().toList()
         }
     }
-    private val unit: Any = checkNotNull(Class.forName("kotlin.Unit", false, loader).getField("INSTANCE").get(null))
+    // Derive the name from the host callback: R8 must not substitute the module's own Kotlin class.
+    private val unit: Any = checkNotNull(checkNotNull(callback.type.classLoader)
+        .loadClass(callback.type.name.substringBefore(".jvm.functions.") + ".Unit").getField("INSTANCE").get(null))
+    private val dismissCallback = panelBase.declaredFields.single { it.type.name == "kotlin.jvm.functions.Function0" }.accessible()
     private val showFrom: Method = panelBase.getMethod("getShowFrom")
     private val theme: Method = panelBase.getMethod("getThemeType")
-    val themeChanged: Method = dex.query { bridges ->
-        mainPanel.declaredMethods.single { method ->
+    val themeChanged: Method = dex.resolve("subtitle.ui.theme_changed.v1", { method ->
+        method.declaringClass == mainPanel && !Modifier.isStatic(method.modifiers) &&
+                method.returnType == Void.TYPE && method.parameterCount == 0
+    }) { bridges ->
+        mainPanel.declaredMethods.filter { method ->
             !Modifier.isStatic(method.modifiers) && method.returnType == Void.TYPE && method.parameterCount == 0 &&
                     bridges.mapNotNull { it.getMethodData(method) }.any { data ->
                         data.invokes.any { it.className == panelBase.name && it.name == "onThemeChanged" }
                     }
-        }.apply { isAccessible = true }
+        }
     }
     val showMain: Method = dex.resolve("subtitle.ui.show_main.v1", {
         !Modifier.isStatic(it.modifiers) && View::class.java.isAssignableFrom(it.declaringClass) &&
@@ -95,21 +108,26 @@ internal class SubtitleUiTargets(dex: DexLocator, val player: SubtitlePlayerTarg
     }) { bridges ->
         with(dex) { strings(bridges, "showFrom", "pageStore", "itemStore", "scrollTo").mapNotNull { it.reflect() } }
     }
-    private val close = dex.query { bridges ->
-        panelBase.declaredMethods.single { method ->
+    private val close = dex.resolve("subtitle.ui.close.v1", { method ->
+        method.declaringClass == panelBase && !Modifier.isStatic(method.modifiers) &&
+                method.returnType == Void.TYPE && method.parameterCount == 0
+    }) { bridges ->
+        panelBase.declaredMethods.filter { method ->
             !Modifier.isStatic(method.modifiers) && method.returnType == Void.TYPE && method.parameterCount == 0 &&
                     bridges.mapNotNull { it.getMethodData(method) }.any { data ->
                         data.invokes.any { it.className == "kotlin.jvm.functions.Function0" && it.name == "invoke" }
                     }
-        }.apply { isAccessible = true }
+        }
     }
 
     init {
-        val dispatch = dex.query { bridges ->
+        val dispatch = dex.resolve("subtitle.ui.select_dispatch.v1", { method ->
+            method.declaringClass == controller && !Modifier.isStatic(method.modifiers) && method.parameterCount == 1
+        }) { bridges ->
             bridges.asSequence().flatMap { it.getMethodData(select)?.callers.orEmpty().asSequence() }
                 .mapNotNull { with(dex) { it.reflect() } }.filter {
                     it.declaringClass == controller && !Modifier.isStatic(it.modifiers) && it.parameterCount == 1
-                }.distinct().single()
+                }.distinct().toList()
         }
         dex.verifyCall(dispatch, select)
         check(panelBase.isAssignableFrom(shellType))
@@ -170,14 +188,13 @@ internal class SubtitleUiTargets(dex: DexLocator, val player: SubtitlePlayerTarg
         style.invoke(shell, showFrom.invoke(original), theme.invoke(original))
     }
     fun dismissListener(shell: Any, action: () -> Unit) {
-        val method = panelBase.getMethod("setOnDismissListener", Class.forName("kotlin.jvm.functions.Function0", false, panelBase.classLoader))
+        val method = panelBase.getMethod("setOnDismissListener", dismissCallback.type)
         method.invoke(shell, function(method.parameterTypes[0]) { action() })
     }
     fun dismiss(shell: Any) { close.invoke(shell) }
     fun closeCallback(shell: Any): () -> Unit {
-        val field = panelBase.declaredFields.single { it.type.name == "kotlin.jvm.functions.Function0" }.accessible()
-        val value = field.get(shell) ?: error("dismiss_callback_missing")
-        return { field.type.getMethod("invoke").invoke(value) }
+        val value = dismissCallback.get(shell) ?: error("dismiss_callback_missing")
+        return { dismissCallback.type.getMethod("invoke").invoke(value) }
     }
     private fun makeRow(view: ViewGroup, track: Any): android.widget.TextView {
         val list = bind(view, listOf(track), null)

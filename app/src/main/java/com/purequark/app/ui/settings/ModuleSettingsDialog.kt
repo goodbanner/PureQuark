@@ -80,13 +80,6 @@ object ModuleSettingsDialog {
                 checked = settings?.snapshot()?.downloadEnhance ?: false,
                 editable = settings != null,
                 onSave = { settings?.setEnabled(ModuleSettings.KEY_DOWNLOAD_ENHANCE, it) == true },
-                onAction = {
-                    val parent = active.get()
-                    if (parent?.isShowing == true && child.get()?.isShowing != true) {
-                        child = WeakReference(DownloadSettingsDialog.show(activity, parent,
-                            onDismiss = { dismissed -> if (child.get() === dismissed) child.clear() }))
-                    }
-                },
             ))
             body.addView(SettingsComponents.switchRow(
                 context, colors,
@@ -111,6 +104,14 @@ object ModuleSettingsDialog {
                 checked = settings?.snapshot()?.skipVideoGuide ?: false,
                 editable = settings != null,
                 onSave = { settings?.setEnabled(ModuleSettings.KEY_SKIP_VIDEO_GUIDE, it) == true },
+            ))
+            body.addView(SettingsComponents.switchRow(
+                context, colors,
+                title = "双语字幕",
+                description = "同时显示两条内嵌字幕",
+                checked = settings?.snapshot()?.bilingualSubtitles ?: false,
+                editable = settings != null,
+                onSave = { settings?.setEnabled(ModuleSettings.KEY_BILINGUAL_SUBTITLES, it) == true },
             ))
             body.addView(SettingsComponents.section(context, "调试", colors))
             DebugSettingsRegistry.addTo(activity,context,body,settings) { active.get() }

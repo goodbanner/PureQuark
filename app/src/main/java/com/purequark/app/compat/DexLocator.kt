@@ -1,6 +1,5 @@
 package com.purequark.app.compat
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.util.Log
 import androidx.core.content.edit
@@ -13,6 +12,7 @@ import org.luckypray.dexkit.result.MethodData
 import org.luckypray.dexkit.wrap.DexMethod
 import java.io.File
 import java.lang.reflect.Method
+import java.lang.reflect.Field
 import java.lang.reflect.Modifier
 import java.util.concurrent.ConcurrentHashMap
 
@@ -21,17 +21,23 @@ internal class DexLocator private constructor(
     private val loader: ClassLoader,
     private val module: ModuleMain,
 ) {
+    private val artifactCache = File(context.codeCacheDir, "purequark")
+    private val inputs = HostDexInputs.inspect(context)
     private val cache = context.getSharedPreferences("purequark_dex_cache_v2", Context.MODE_PRIVATE)
     private val profiles = context.getSharedPreferences("purequark_dex_profiles_v2", Context.MODE_PRIVATE)
     val fingerprint = StartupPerformance.measure(module, "dex.fingerprint") {
-        HostFingerprint.create(context, module.moduleApplicationInfo)
+        HostFingerprint.create(context, module.moduleApplicationInfo, inputs)
     }
-    private val paths = listOf(context.applicationInfo.sourceDir) + context.applicationInfo.splitSourceDirs.orEmpty()
+    private var environmentFailure: DexEnvironmentException? = null
+    @Volatile private var subtitleNativeRequested = false
     private var active: List<DexKitBridge>? = null
     private var batchDepth = 0
-    private val failures = mutableSetOf<String>()
+    private val scanLock = Any()
+    private val scanning = ThreadLocal<Boolean>()
+    private val methods = DexResolvedCache<Method>()
+    private val classes = DexResolvedCache<Class<*>>()
+    private val fields = DexResolvedCache<Field>()
     private val pendingProfiles = ConcurrentHashMap<String, Method>()
-    val hasPendingProfiles: Boolean get() = pendingProfiles.isNotEmpty()
     private var capturing: MutableMap<String,String>? = null
     @Volatile var lastScanDetail: String = ""
         private set
@@ -48,13 +54,29 @@ internal class DexLocator private constructor(
     }
 
     /** Called by the serialized scan worker; verified cross-version profiles are retained. */
-    @Synchronized fun beginFullScan() {
+    fun beginFullScan() {
+        requireScanning("full_scan")
         check(batchDepth == 0)
         cache.edit { clear(); putString("fingerprint", fingerprint) }
-        failures.clear()
+        methods.clear()
+        classes.clear()
+        fields.clear()
     }
 
-    @Synchronized fun describeScan(action: () -> Unit): String {
+    /** Only the serialized background queue may open DexKit sessions or record misses. */
+    fun <T> scan(action: () -> T): T = synchronized(scanLock) {
+        check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
+        scanning.set(true)
+        environmentFailure = null
+        try { action() } finally { closeSession(); environmentFailure = null; scanning.remove() }
+    }
+
+    private fun requireScanning(key: String) {
+        if (scanning.get() != true) throw DexResolutionDeferred(key)
+    }
+
+    fun describeScan(action: () -> Unit): String {
+        requireScanning("describe")
         check(capturing == null)
         val records = linkedMapOf<String,String>()
         capturing = records
@@ -68,37 +90,47 @@ internal class DexLocator private constructor(
     }
 
     private fun recordResolution(key: String, method: Method, source: String) {
-        capturing?.put(key, "$source: ${DexMethod(method)}")
+        if (scanning.get() == true) capturing?.put(key, "$source: ${DexMethod(method)}")
     }
 
-    @Synchronized
     fun <T> query(action: (List<DexKitBridge>) -> T): T {
+        requireScanning("dex_query")
+        environmentFailure?.let { throw it }
         val current = active
         if (current != null) return action(current)
-        loadNative()
         val opened = mutableListOf<DexKitBridge>()
-        active = opened
         try {
-            StartupPerformance.measure(module, "dex.open") {
-                for (path in paths) {
-                    val hasDex = java.util.zip.ZipFile(path).use { zip ->
-                        zip.entries().asSequence().any { dexName.matches(it.name) }
+            try {
+                loadNative()
+                val paths = inputs.materialize(artifactCache) { module.record(Log.INFO, ModuleMain.TAG, it) }
+                StartupPerformance.measure(module, "dex.open") {
+                    for (path in paths) {
+                        val bridge = DexKitBridge.create(path)
+                        opened += bridge
+                        bridge.setThreadNum(1)
                     }
-                    if (!hasDex) continue
-                    val bridge = DexKitBridge.create(path)
-                    opened += bridge
-                    bridge.setThreadNum(2)
                 }
+            } catch (error: Throwable) {
+                for (bridge in opened.asReversed()) {
+                    try { bridge.close() } catch (_: Throwable) { /* Preserve the initialization failure. */ }
+                }
+                val failure = error as? DexEnvironmentException ?: DexEnvironmentException("dex_open", error)
+                environmentFailure = failure
+                throw failure
             }
             active = opened
             return action(opened)
+        } catch (error: LinkageError) {
+            val failure = DexEnvironmentException("dex_query", error)
+            environmentFailure = failure
+            throw failure
         } finally {
             if (batchDepth == 0) closeSession()
         }
     }
 
-    @Synchronized
     fun <T> batch(action: () -> T): T {
+        if (scanning.get() != true) return action()
         batchDepth++
         try {
             return action()
@@ -120,37 +152,44 @@ internal class DexLocator private constructor(
         }
     }
 
-    @Synchronized
     fun resolve(
         key: String,
         validate: (Method) -> Boolean,
         search: (List<DexKitBridge>) -> List<Method>,
     ): Method {
-        check(key !in failures) { "Previously unresolved: $key" }
-        cache.getString(key, null)?.let { descriptor ->
-            val method = runCatching { DexMethod(descriptor).getMethodInstance(loader) }.getOrNull()
-            if (method != null && validate(method)) {
-                recordResolution(key,method,"缓存校验通过")
-                return method.apply { isAccessible = true }
-            }
-            cache.edit { remove(key) }
+        methods.get(key, validate)?.let { method ->
+            recordResolution(key, method, "内存缓存校验通过")
+            return method
         }
+        cache.getString(key, null)?.let { descriptor ->
+            val method = runCatching { DexMethod(descriptor).getMethodInstance(loader).takeIf(validate) }.getOrNull()
+            if (method != null) {
+                recordResolution(key,method,"缓存校验通过")
+                method.isAccessible = true
+                methods.put(key, method)
+                return method
+            }
+        }
+        requireScanning(key)
+        if (cache.contains("failed:$key")) throw DexMatchException("Previously unresolved: $key")
         try {
             val candidates = query(search).distinctBy { DexMethod(it).toString() }.filter(validate)
-            check(candidates.size == 1) { "Expected unique match for $key, found ${candidates.size}" }
+            if (candidates.size != 1) throw DexMatchException("Expected unique match for $key, found ${candidates.size}")
             val method = candidates.single().apply { isAccessible = true }
             cache.edit { putString(key, DexMethod(method).toString()) }
+            methods.put(key, method)
             recordResolution(key,method,"自动定位")
             module.record(Log.INFO, ModuleMain.TAG, "DEX_RESOLVED key=$key")
             return method
         } catch (error: Throwable) {
-            failures += key
-            module.record(Log.WARN, ModuleMain.TAG, "DEX_UNRESOLVED key=$key type=${error.javaClass.simpleName}")
+            if (error is DexMatchException) cache.edit { remove(key); putString("failed:$key", error.message) }
+            if (!DexScanFailure.environment(error)) {
+                module.record(Log.WARN, ModuleMain.TAG, "DEX_UNRESOLVED key=$key type=${error.javaClass.simpleName}")
+            }
             throw error
         }
     }
 
-    @Synchronized
     fun pinned(owner: String, name: String, parameters: List<String>): Method {
         val key = "java:$owner#$name(${parameters.joinToString()})"
         if (baseline) {
@@ -158,17 +197,15 @@ internal class DexLocator private constructor(
             val method = type.getDeclaredMethod(name, *parameters.map(::type).toTypedArray())
             method.isAccessible = true
             recordResolution(key,method,"已验证映射")
-            if (!profiles.contains(key) && !cache.getBoolean("profile.checked:$key", false)) {
+            if (scanning.get() == true && !profiles.contains(key) && !cache.getBoolean("profile.checked:$key", false)) {
                 pendingProfiles[key] = method
             }
             return method
         }
         val raw = profiles.getString(key, null)
         if (raw == null) {
-            synchronized(this) {
-                failures += key
-                module.record(Log.WARN, ModuleMain.TAG, "DEX_NO_PROFILE key=$key")
-            }
+            requireScanning(key)
+            module.record(Log.WARN, ModuleMain.TAG, "DEX_NO_PROFILE key=$key")
             error("No verified automatic rule for $key")
         }
         val profile = JSONObject(raw)
@@ -194,19 +231,25 @@ internal class DexLocator private constructor(
     }
 
     /** Run after foreground hook installation, inside the background scan session. */
-    @Synchronized fun learnPendingProfiles() {
+    fun learnPendingProfiles() {
+        requireScanning("profiles")
         for ((key, method) in pendingProfiles.entries.toList()) {
-            pendingProfiles.remove(key)
-            runCatching {
+            try {
                 if (learn(key, method)) cache.edit { putBoolean("profile.checked:$key", true) }
-            }.onFailure {
+                pendingProfiles.remove(key, method)
+            } catch (error: Throwable) {
+                if (DexScanFailure.environment(error)) {
+                    module.record(Log.WARN, ModuleMain.TAG, "DEX_PROFILES_DEFERRED ${DexScanFailure.detail(error)}")
+                    break
+                }
+                pendingProfiles.remove(key, method)
                 module.record(Log.WARN, ModuleMain.TAG, "DEX_PROFILE_SKIPPED key=$key")
             }
         }
     }
 
     /** The proof is scoped to this APK/rule fingerprint and these exact method descriptors. */
-    @Synchronized fun verifyCall(from: Method, to: Method) {
+    fun verifyCall(from: Method, to: Method) {
         val target = DexMethod(to).toString()
         val proof = "${DexMethod(from)} -> $target"
         val cacheKey = "relation:$proof"
@@ -219,6 +262,59 @@ internal class DexLocator private constructor(
             cache.edit { putBoolean(cacheKey, true) }
         }
         recordResolution(cacheKey, from, "调用关系校验通过")
+    }
+
+    fun resolveClass(key: String, validate: (Class<*>) -> Boolean,
+                     search: (List<DexKitBridge>) -> List<Class<*>>): Class<*> {
+        classes.get(key, validate)?.let { return it }
+        val cacheKey = "class:$key"
+        cache.getString(cacheKey, null)?.let { name ->
+            val type = runCatching { Class.forName(name, false, loader).takeIf(validate) }.getOrNull()
+            if (type != null) { classes.put(key, type); return type }
+        }
+        requireScanning(cacheKey)
+        if (cache.contains("failed:$cacheKey")) throw DexMatchException("Previously unresolved: $key")
+        try {
+            val candidates = query(search).distinct().filter(validate)
+            if (candidates.size != 1) throw DexMatchException("Expected unique class for $key, found ${candidates.size}")
+            val result = candidates.single()
+            cache.edit { putString(cacheKey, result.name) }
+            classes.put(key, result)
+            capturing?.put(cacheKey, "自动定位: ${result.name}")
+            return result
+        } catch (error: Throwable) {
+            if (error is DexMatchException) cache.edit { remove(cacheKey); putString("failed:$cacheKey", error.message) }
+            throw error
+        }
+    }
+
+    fun resolveField(key: String, validate: (Field) -> Boolean,
+                     search: (List<DexKitBridge>) -> List<Field>): Field {
+        fields.get(key, validate)?.let { return it }
+        val cacheKey = "field:$key"
+        cache.getString(cacheKey, null)?.let { descriptor ->
+            val separator = descriptor.indexOf('#')
+            val field = runCatching {
+                require(separator > 0)
+                Class.forName(descriptor.substring(0, separator), false, loader)
+                    .getDeclaredField(descriptor.substring(separator + 1)).takeIf(validate)
+            }.getOrNull()
+            if (field != null) { field.isAccessible = true; fields.put(key, field); return field }
+        }
+        requireScanning(cacheKey)
+        if (cache.contains("failed:$cacheKey")) throw DexMatchException("Previously unresolved: $key")
+        try {
+            val candidates = query(search).distinct().filter(validate)
+            if (candidates.size != 1) throw DexMatchException("Expected unique field for $key, found ${candidates.size}")
+            val field = candidates.single().apply { isAccessible = true }
+            cache.edit { putString(cacheKey, "${field.declaringClass.name}#${field.name}") }
+            fields.put(key, field)
+            capturing?.put(cacheKey, "自动定位: ${field.declaringClass.name}#${field.name}")
+            return field
+        } catch (error: Throwable) {
+            if (error is DexMatchException) cache.edit { remove(cacheKey); putString("failed:$cacheKey", error.message) }
+            throw error
+        }
     }
 
     private fun learn(key: String, method: Method): Boolean {
@@ -265,30 +361,37 @@ internal class DexLocator private constructor(
         else -> Class.forName(name, false, loader)
     }
 
-    // Running inside Quark: explicitly load this module's installed library, not a
-    // same-named host library. Both paths come from framework-provided module metadata.
-    @SuppressLint("UnsafeDynamicallyLoadedCode")
     private fun loadNative() {
-        synchronized(DexLocator::class.java) {
-            if (nativeLoaded) return
-            val info = module.moduleApplicationInfo
-            val extracted = File(info.nativeLibraryDir, "libdexkit.so")
-            if (extracted.isFile) System.load(extracted.absolutePath)
-            else System.load("${info.sourceDir}!/lib/arm64-v8a/libdexkit.so")
-            nativeLoaded = true
+        ModuleNativeLibrary.load(module.moduleApplicationInfo, artifactCache, "libdexkit.so") {
+            module.record(Log.INFO, ModuleMain.TAG, it)
         }
+    }
+
+    /** Installation consumes this library only after its worker has prepared it. */
+    fun prepareSubtitleNative() {
+        if (!subtitleNativeRequested) return
+        ModuleNativeLibrary.load(module.moduleApplicationInfo, artifactCache, "libpurequark_subtitle_probe.so") {
+            module.record(Log.INFO, ModuleMain.TAG, it)
+        }
+    }
+
+    fun requireSubtitleNative() {
+        if (ModuleNativeLibrary.isLoaded("libpurequark_subtitle_probe.so")) return
+        subtitleNativeRequested = true
+        throw DexResolutionDeferred("subtitle.native")
     }
 
     private fun JSONArray.strings(): List<String> = (0 until length()).map(::getString)
 
     companion object {
-        private val dexName = Regex("classes[0-9]*\\.dex")
-        @Volatile private var nativeLoaded = false
         @Volatile private var instance: DexLocator? = null
 
-        @Synchronized
-        fun get(context: Context, loader: ClassLoader, module: ModuleMain): DexLocator =
-            instance ?: DexLocator(context, loader, module).also { instance = it }
+        fun get(context: Context, loader: ClassLoader, module: ModuleMain): DexLocator {
+            instance?.let { return it }
+            return synchronized(DexLocator::class.java) {
+                instance ?: DexLocator(context, loader, module).also { instance = it }
+            }
+        }
 
         fun current(): DexLocator? = instance
     }

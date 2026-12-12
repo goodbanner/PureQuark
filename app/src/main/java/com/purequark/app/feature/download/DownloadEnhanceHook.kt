@@ -48,6 +48,7 @@ internal class DownloadEnhanceHook(private val module: ModuleMain, private val l
         val settings = ModuleSettings.fromHost(app)
         if (!settings.snapshot().downloadEnhance) return
         val targets = DownloadTargets.resolve(DexLocator.get(app, loader, module))
+        if (context is Activity) current = WeakReference(context)
         val source = QuarkDownloadSource(app, targets)
         val transfer = DownloadTransfer(source)
         // A new invocation preserves other modules' hooks. Our identity guard below
