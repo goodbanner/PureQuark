@@ -1,7 +1,7 @@
 <a id="top"></a>
 
 <p align="center">
-  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp" width="128" height="128" alt="PureQuark 图标">
+  <img src="docs/assets/purequark.svg" width="128" height="128" alt="PureQuark 图标">
 </p>
 
 <h1 align="center">PureQuark</h1>
@@ -21,13 +21,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GoodJoe-2049/PureQuark/releases/latest"><img src="https://img.shields.io/github/v/release/GoodJoe-2049/PureQuark?style=flat-square&amp;label=最新版本&amp;labelColor=334155&amp;color=3B82F6" height="20" alt="最新版本 — 下载 APK"></a>
-  <a href="https://github.com/GoodJoe-2049/PureQuark/releases"><img src="https://img.shields.io/github/downloads/GoodJoe-2049/PureQuark/total?style=flat-square&amp;label=下载量&amp;labelColor=334155&amp;color=0D9488" height="20" alt="版本附件总下载量"></a>
-  <a href="https://github.com/GoodJoe-2049/PureQuark/commits/main/"><img src="https://img.shields.io/github/last-commit/GoodJoe-2049/PureQuark/main?style=flat-square&amp;label=最近提交&amp;labelColor=334155&amp;color=8B5CF6" height="20" alt="主分支最近提交"></a>
+  <a href="https://github.com/GoodJoe-2049/PureQuark/releases/latest"><img src="https://img.shields.io/github/v/release/GoodJoe-2049/PureQuark?style=flat-square&amp;label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&amp;labelColor=334155&amp;color=3B82F6" height="20" alt="最新版本 — 下载 APK"></a>
+  <a href="https://github.com/GoodJoe-2049/PureQuark/releases"><img src="https://img.shields.io/github/downloads/GoodJoe-2049/PureQuark/total?style=flat-square&amp;label=%E4%B8%8B%E8%BD%BD%E9%87%8F&amp;labelColor=334155&amp;color=0D9488" height="20" alt="版本附件总下载量"></a>
+  <a href="https://github.com/GoodJoe-2049/PureQuark/commits/main/"><img src="https://img.shields.io/github/last-commit/GoodJoe-2049/PureQuark/main?style=flat-square&amp;label=%E6%9C%80%E8%BF%91%E6%8F%90%E4%BA%A4&amp;labelColor=334155&amp;color=8B5CF6" height="20" alt="主分支最近提交"></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-16A34A?style=flat-square&amp;labelColor=334155&amp;logo=android&amp;logoColor=white" height="20" alt="Android 8.0 或更高版本">
   <img src="https://img.shields.io/badge/libxposed-API%20102-6366F1?style=flat-square&amp;labelColor=334155" height="20" alt="libxposed API 102">
   <img src="https://img.shields.io/badge/ABI-arm64--v8a-64748B?style=flat-square&amp;labelColor=334155" height="20" alt="arm64-v8a">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/许可证-AGPL--3.0-0F766E?style=flat-square&amp;labelColor=334155" height="20" alt="AGPL-3.0 许可证"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-AGPL--3.0-0F766E?style=flat-square&amp;labelColor=334155" height="20" alt="AGPL-3.0 许可证"></a>
 </p>
 
 ---
