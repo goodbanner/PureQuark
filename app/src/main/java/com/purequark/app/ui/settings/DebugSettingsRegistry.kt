@@ -10,6 +10,7 @@ import android.widget.LinearLayout
 import com.purequark.app.compat.DexScanRuntime
 import com.purequark.app.config.ModuleSettings
 import com.purequark.app.debug.ModuleLog
+import com.purequark.app.debug.browser.BrowserProbeDialog
 import com.purequark.app.ui.components.DebugUi
 
 internal object DebugSettingsRegistry {
@@ -46,6 +47,11 @@ internal object DebugSettingsRegistry {
         }
         if(enabled)detail.setOnLongClickListener {SettingsDebugActions.copyLogPath(context);true}
         body.addView(detail)
+        val browserProbe=DebugUi.row(context,"浏览器扩展兼容性诊断","临时测试 UC 隔离环境、注入时机、iframe 与消息回执")
+        DebugUi.action(browserProbe,DebugUi.Icon.SCAN,"打开兼容性诊断",enabled){
+            BrowserProbeDialog.show(activity,parent())
+        }
+        body.addView(browserProbe)
         val logs=DebugUi.row(context,"管理日志","导出或清理当前保存的详细日志")
         DebugUi.action(logs,DebugUi.Icon.EXPORT,"导出日志",enabled){ModuleSettingsBackupActions.exportLogs(activity)}
         DebugUi.action(logs,DebugUi.Icon.DELETE,"清理日志",enabled){SettingsDebugActions.clearLogs(activity,parent())}

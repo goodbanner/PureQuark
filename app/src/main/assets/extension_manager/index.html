@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<title>扩展程序</title><style>/*MODULE_CSS*/</style></head>
+<body>
+<header>
+ <div class="toolbar">
+  <button id="drawerButton" class="icon" aria-label="菜单"></button><h1>扩展程序</h1>
+  <button id="searchButton" class="icon" aria-label="搜索"></button>
+  <label class="developer">开发者模式<input id="developer" type="checkbox" role="switch"></label>
+ </div>
+ <div id="searchRow" hidden><input id="search" type="search" placeholder="搜索扩展程序" aria-label="搜索扩展程序"></div>
+ <div id="devTools" hidden><button data-command="unpacked">加载已解包扩展</button><button data-command="pack">扩展打包</button><button data-command="update">更新</button></div>
+</header>
+<div id="drawerScrim" hidden></div>
+<aside id="drawer" aria-label="扩展程序导航" hidden>
+ <button id="allExtensions">所有扩展</button><button id="shortcuts">键盘快捷键</button>
+ <button id="siteSettings">网站访问权限</button><hr><button id="drawerImport">导入扩展包</button>
+</aside>
+<main id="main"></main>
+<div id="status" role="status" hidden></div>
+<script>
+const DOCUMENT_TOKEN="/*DOCUMENT_TOKEN*/";
+/*MODULE_JS*/
+</script></body></html>
+

@@ -4,6 +4,8 @@ import com.purequark.app.feature.theme.ThemeTargets
 import com.purequark.app.feature.video.VideoFeature
 import com.purequark.app.feature.video.subtitle.SubtitleFeature
 import com.purequark.app.hook.ModuleMain
+import com.purequark.app.feature.browser.host.BrowserHostLocator
+import com.purequark.app.feature.browser.internal.BrowserInternalTargets
 
 /** Scan availability is independent of user feature switches; resolvers install no hooks. */
 internal object DexTargetsRegistry {
@@ -11,6 +13,10 @@ internal object DexTargetsRegistry {
                       val resolve: (DexLocator, ClassLoader, ModuleMain) -> Unit)
 
     val targets = listOf(
+        Target("browser.host", "浏览器扩展入口", "网页窗口、顶栏与内部标签路由") { dex, loader, _ ->
+            BrowserHostLocator.resolve(dex, loader)
+            BrowserInternalTargets.resolve(dex, loader)
+        },
         Target("theme", "外观模式锁定", "主题设置读写方法") { dex, _, _ -> ThemeTargets.resolve(dex) },
         Target("tablet", "伪装平板设备", "设备判定、账号参数与字幕字号保护") { dex, _, _ ->
             val tablet = TabletTargets.resolve(dex)
@@ -30,3 +36,5 @@ internal object DexTargetsRegistry {
         },
     )
 }
+
+

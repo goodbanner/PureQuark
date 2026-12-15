@@ -11,6 +11,7 @@ import com.purequark.app.feature.popup.PopupDiagnosticsHook
 import com.purequark.app.feature.popup.PopupRuntimeHook
 import com.purequark.app.feature.theme.ThemeLockHook
 import com.purequark.app.feature.video.VideoFeature
+import com.purequark.app.feature.browser.BrowserFeature
 
 /** Own persistent installers so a scan completion cannot duplicate installed hook groups. */
 internal class NativeFeatureRuntime(private val module: ModuleMain, private val context: Context,
@@ -21,9 +22,11 @@ internal class NativeFeatureRuntime(private val module: ModuleMain, private val 
     private val video = VideoFeature(module, loader)
     private val popup = PopupRuntimeHook(module, loader)
     private val diagnostics = PopupDiagnosticsHook(module, loader)
+    private val browser = BrowserFeature(module, context, loader)
     private val installed = mutableSetOf<String>()
 
     fun install() {
+        once("browser.host") { browser.install() }
         if (settings.themeLocking) once("theme") { theme.install(context) }
         if (settings.tabletIdentity) once("tablet") { tablet.install(context) }
         // Video and popup track independently reversible subgroups themselves.

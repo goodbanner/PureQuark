@@ -4,6 +4,7 @@ import android.util.Log
 import android.content.Context
 import com.purequark.app.debug.ModuleLog
 import com.purequark.app.debug.StartupPerformance
+import com.purequark.app.debug.browser.BrowserProbeBridgeHook
 import com.purequark.app.compat.DexScanRuntime
 import com.purequark.app.ui.settings.ModuleSettingsBackupActions
 import com.purequark.app.ui.components.DebugUi
@@ -31,6 +32,7 @@ class ModuleMain : XposedModule() {
         ) return
         DebugUi.bindModule(moduleApplicationInfo)
         ModuleSettingsBackupActions.bind(this)
+        BrowserProbeBridgeHook.bind(this)
 
         try {
             SettingsEntryHook(this).install()

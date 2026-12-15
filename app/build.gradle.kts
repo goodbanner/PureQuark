@@ -16,8 +16,8 @@ android {
         applicationId = "com.purequark.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 11
-        versionName = "1.1.9"
+        versionCode = 13
+        versionName = "1.2.1"
 
         ndk {
             abiFilters += "arm64-v8a"
