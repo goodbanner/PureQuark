@@ -19,7 +19,7 @@
       <stop offset="1" stop-color="#FFA41B"/>
     </linearGradient>
   </defs>
-  <path fill="url(#background)" d="M0,0H108V108H0Z"/>
+  <rect width="108" height="108" rx="24" fill="url(#background)"/>
   <g transform="scale(0.2109375)">
     <g transform="translate(256 256) scale(0.666666667 0.666666667) translate(-256 -256)">
       <g transform="translate(71.0718 72.0174) scale(0.3609341825902335 0.3609341825902335) translate(-0 -0)">
