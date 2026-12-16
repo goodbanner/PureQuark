@@ -16,9 +16,8 @@ import android.widget.FrameLayout
 import android.widget.PopupWindow
 import com.purequark.app.ui.extension.ExtensionUiTheme as Theme
 
-/** The opaque card owns the elevation; the outer layer leaves room for its shadow. */
-internal class ExtensionPopupSurface(context: Context, content: View, private val anchor: View, maxDp: Int,
-    kind: Kind) :
+internal class ExtensionPopupSurface(context: Context, private val content: View, private val anchor: View, maxDp: Int,
+                                     kind: Kind) :
     PopupWindow(context) {
     enum class Kind { PANEL, OVERFLOW, CONTEXT, ACTION }
     private val menu = kind in setOf(Kind.OVERFLOW, Kind.CONTEXT)
@@ -69,8 +68,9 @@ internal class ExtensionPopupSurface(context: Context, content: View, private va
     }
 
     fun show() {
+        updateSize()
         val defaultLeft = if(anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL) anchorLocation[0]
-            else anchorLocation[0]+anchor.width-width
+        else anchorLocation[0]+anchor.width-width
         val targetLeft = placement?.left ?: defaultLeft.coerceIn(bounds.left,(bounds.right-width).coerceAtLeast(bounds.left))
         showAsDropDown(anchor, targetLeft-defaultLeft, -margin, Gravity.END)
         shell.post {
@@ -80,9 +80,12 @@ internal class ExtensionPopupSurface(context: Context, content: View, private va
         }
     }
     fun updateSize() {
-        shell.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(maximum, View.MeasureSpec.AT_MOST))
-        val desired = shell.measuredHeight.coerceAtLeast(1)
+        val horizontalPadding = shell.paddingLeft + shell.paddingRight
+        val verticalPadding = shell.paddingTop + shell.paddingBottom
+        content.forceLayout()
+        content.measure(View.MeasureSpec.makeMeasureSpec((width - horizontalPadding).coerceAtLeast(0), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((maximum - verticalPadding).coerceAtLeast(0), View.MeasureSpec.AT_MOST))
+        val desired = (content.measuredHeight + verticalPadding).coerceIn(1, maximum)
         if (height == desired) return
         height = desired
         if (isShowing) update(width, height)

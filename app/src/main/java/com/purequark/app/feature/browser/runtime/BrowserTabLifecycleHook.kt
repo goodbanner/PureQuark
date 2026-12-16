@@ -4,6 +4,7 @@ import android.util.Log
 import android.view.View
 import com.purequark.app.feature.browser.internal.BrowserInternalRoute
 import com.purequark.app.feature.browser.internal.BrowserInternalTargets
+import com.purequark.app.feature.browser.store.BrowserStoreHost
 import com.purequark.app.feature.extension.runtime.page.ExtensionPageAddress
 import com.purequark.app.feature.extension.runtime.tabs.ExtensionTabRegistry
 import com.purequark.app.feature.extension.runtime.session.ExtensionProcessSessions
@@ -19,6 +20,7 @@ internal class BrowserTabLifecycleHook(
     private val module: ModuleMain,
     private val targets: BrowserInternalTargets,
     private val tabs: ExtensionTabRegistry,
+    private val store: BrowserStoreHost? = null,
     private val internalUrl: (View) -> String? = { null },
 ) {
     private data class Binding(val id: Int, var web: WeakReference<Any>)
@@ -81,6 +83,10 @@ internal class BrowserTabLifecycleHook(
                         val url = (request as? String) ?: request?.let { method.parameterTypes[1].getMethod("getUrl").invoke(it)?.toString() }
                         val main = request is String || request?.let { method.parameterTypes[1].getMethod("isForMainFrame").invoke(it) } == true
                         val verb = if (request is String) "GET" else request?.let { method.parameterTypes[1].getMethod("getMethod").invoke(it) as? String } ?: "GET"
+                        if (web != null && url != null && main && !url.startsWith("javascript:", true)) {
+                            store?.beforeNavigation(web, url, chain.thisObject)
+                            store?.invalidate(web)
+                        }
                         if (web != null && url != null && main && redirect(web, url, verb)) true else chain.proceed()
                     }
             }
@@ -88,19 +94,31 @@ internal class BrowserTabLifecycleHook(
                 handles += module.hook(method).setId("purequark.extension.navigation.load.${handles.size}")
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept { chain ->
                         val web = chain.thisObject; val url = chain.getArg(0) as? String
+                        if (web != null && url != null) store?.beforeNavigation(web, url)
                         if (web != null && url != null && redirect(web, url, "GET")) null else chain.proceed()
                     }
             }
             for (method in targets.sdk.declaredMethods.filter { it.name in setOf("loadUrl", "loadData", "loadDataWithBaseURL", "reload", "goBack", "goForward", "goBackOrForward") }) {
                 before(method) { web, args ->
                     val url = args.firstOrNull() as? String
-                    if (method.name != "loadUrl" || url?.startsWith("javascript:", true) != true)
+                    if (method.name != "loadUrl" || url?.startsWith("javascript:", true) != true) {
+                        if (web != null) when (method.name) {
+                            "reload" -> store?.beforeNavigation(web, targets.url(web))
+                            "goBack" -> store?.beforeHistoryNavigation(web, -1)
+                            "goForward" -> store?.beforeHistoryNavigation(web, 1)
+                            "goBackOrForward" -> store?.beforeHistoryNavigation(web, (args.firstOrNull() as? Int) ?: 0)
+                            "loadData", "loadDataWithBaseURL" -> store?.restoreUserAgent(web)
+                        }
+                        web?.let { store?.invalidate(it) }
                         binding(web)?.let { ExtensionProcessSessions.invalidate(checkNotNull(web)); tabs.invalidate(it.id, "navigation_requested") }
+                    }
                 }
             }
             targets.client.methods.single { it.name == "onPageStarted" && it.parameterCount == 3 }.let { method ->
-                before(method) { _, args ->
+                before(method) { client, args ->
                     val web = args.getOrNull(0) ?: return@before
+                    store?.pageStarted(web, args.getOrNull(1) as? String ?: "", client)
+                    store?.invalidate(web)
                     binding(web)?.let { ExtensionProcessSessions.invalidate(web); tabs.invalidate(it.id, "page_started"); refresh(web) }
                 }
             }
@@ -132,6 +150,7 @@ internal class BrowserTabLifecycleHook(
             }
             targets.sdk.getMethod("destroy").let { method ->
                 before(method) { web, _ ->
+                    web?.let { store?.destroyWeb(it) }
                     windows.entries.firstOrNull { it.value.web.get() === web }?.key?.let(::destroy)
                 }
             }
@@ -139,6 +158,7 @@ internal class BrowserTabLifecycleHook(
             handles += module.hook(privacy).setId("purequark.extension.tabs.privacy")
                 .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept { chain ->
                     val window = chain.thisObject as? View
+                    window?.let { targets.web(it) }?.let { store?.restoreUserAgent(it); store?.invalidate(it) }
                     window?.let { windows[it] }?.let { binding ->
                         binding.web.get()?.let(ExtensionProcessSessions::invalidate)
                         tabs.invalidate(binding.id, "privacy_changed")
@@ -159,6 +179,8 @@ internal class BrowserTabLifecycleHook(
         val binding = windows.getOrPut(window) { Binding(tabs.create(), WeakReference(targets.web(window))) }
         val web = targets.web(window) ?: return
         if (binding.web.get() !== web) {
+            binding.web.get()?.let { store?.restoreUserAgent(it) }
+            binding.web.get()?.let { store?.invalidate(it) }
             binding.web.get()?.let(ExtensionProcessSessions::invalidate)
             tabs.invalidate(binding.id, "webview_replaced"); binding.web = WeakReference(web)
         }
@@ -168,8 +190,9 @@ internal class BrowserTabLifecycleHook(
         tabs.own(binding.id, if (address != null) route.id else null)
         tabs.update(binding.id, address ?: targets.url(web), title.invoke(web) as? String ?: "", current.invoke(window) == true, private)
         ExtensionProcessSessions.observe(web, binding.id)
+        store?.observe(window, web)
     }
-    fun destroy(window: View) { windows.remove(window)?.let { binding -> binding.web.get()?.let { requests.remove(it); ExtensionProcessSessions.invalidate(it) }; tabs.remove(binding.id) } }
+    fun destroy(window: View) { store?.destroy(window); windows.remove(window)?.let { binding -> binding.web.get()?.let { requests.remove(it); ExtensionProcessSessions.invalidate(it) }; tabs.remove(binding.id) } }
     private fun binding(web: Any?): Binding? = windows.values.firstOrNull { it.web.get() === web }
     private fun refresh(web: Any) { windows.entries.firstOrNull { it.value.web.get() === web }?.key?.let(::observe) }
     private fun before(method: Method, action: (Any?, Array<Any?>) -> Unit) {

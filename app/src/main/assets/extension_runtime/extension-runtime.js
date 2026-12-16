@@ -141,7 +141,7 @@ chrome.runtime=Object.assign(chrome.runtime,{
  },
  connect:ports.connect,setUninstallURL:reject('runtime.setUninstallURL'),reload:reject('runtime.reload')
 });
-for(const name of ['onMessageExternal','onConnectExternal','onInstalled','onUpdateAvailable','onStartup'])chrome.runtime[name]=event('runtime.'+name);
+for(const name of ['onMessageExternal','onConnectExternal','onInstalled','onUpdateAvailable','onStartup'])chrome.runtime[name]=event('runtime.'+name,['onInstalled','onStartup'].includes(name));
 chrome.storage={local:area,onChanged:changed};
 chrome.storage.sync=Object.fromEntries(['get','set','remove','clear','getBytesInUse'].map(name=>[name,reject('storage.sync.'+name)]));
 // There is no enterprise policy provider in this host. Managed storage is empty and read-only.
@@ -373,6 +373,9 @@ self.addEventListener('error',event=>reportFault(event.error,config.worker?'work
 self.addEventListener('unhandledrejection',event=>{reportFault(event.reason,'unhandled_rejection');event.preventDefault();});
 if(config.worker)try{
  if(config.background)importScripts(resource(config.background));
+ if(config.lifecycle?.installed)chrome.runtime.onInstalled.emit(structuredClone(config.lifecycle.installed));
+ if(config.lifecycle?.startup)chrome.runtime.onStartup.emit();
+ report('lifecycleDelivered');
  report('loaded',{listeners:onMessage.listeners.size,worker:true});
 }catch(error){reportFault(error,'background_import',{stage:'background_import'});}
 else{

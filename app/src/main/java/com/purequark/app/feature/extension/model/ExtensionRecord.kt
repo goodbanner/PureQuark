@@ -31,6 +31,7 @@ internal data class ExtensionRecord(
     val packageGeneration: String? = null,
     val enabled: Boolean = false,
     val userScriptsAllowed: Boolean = false,
+    val install: ExtensionInstallMetadata? = null,
 )
 
 internal data class ExtensionUiState(

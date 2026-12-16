@@ -118,9 +118,9 @@ internal class ExtensionManagerHost(
                 window.get()?.post { ExtensionBackgroundProbe.show(activity, module, record, repository.packages) }
             }
             "options" -> {
-                if (!repository.state.developerMode) return """{"ok":false}"""
                 val record = repository.state.extensions.firstOrNull { it.id == id && it.enabled && it.options != null && it.packageGeneration != null }
                     ?: return """{"ok":false}"""
+                if (!ExtensionRuntime.canEnable(repository.state,record)) return """{"ok":false}"""
                 window.get()?.post { openTab(BrowserInternalRoute(record.id, view = "options")) }
             }
             "consoleReport" -> {
@@ -146,7 +146,8 @@ internal class ExtensionManagerHost(
                 val record = repository.state.extensions.firstOrNull { it.id == id } ?: return """{"ok":false}"""
                 if (input.optBoolean("value") && !ExtensionRuntime.canEnable(repository.state, record))
                     return """{"ok":false,"message":"请开启开发者模式并导入含原版控制台的完整扩展包"}"""
-                repository.enable(id, input.getBoolean("value"))
+                if(input.getBoolean("value")) window.get()?.post { ExtensionInstallDialog.enable(activity,repository,record) }
+                else repository.enable(id,false)
             }
             "userScripts" -> repository.allowUserScripts(id, input.getBoolean("value"))
             "pin" -> repository.pinAction(id, input.optBoolean("value"))
@@ -159,11 +160,14 @@ internal class ExtensionManagerHost(
                 if (access == HostAccess.ON_SITE && origin == null) return """{"ok":false,"message":"请输入有效网站地址"}"""
                 repository.access(id, access, origin)
             }
-            "store" -> repository.state.extensions.firstOrNull { it.id == id && it.source == "webstore" }?.let {
-                activity.startActivity(Intent(Intent.ACTION_VIEW, "https://chromewebstore.google.com/detail/$id".toUri())
+            "store" -> repository.state.extensions.firstOrNull { it.id == id }?.install?.detailUrl?.let { url ->
+                activity.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())
                     .setPackage(activity.packageName))
             }
-            "inspect", "unsupported", "pack", "update" ->
+            "update" -> window.get()?.post { repository.storeService?.updates?.checkAll(force=true) { result ->
+                if(!activity.isFinishing) Toast.makeText(activity,result,Toast.LENGTH_LONG).show()
+            } ?: Toast.makeText(activity,"商店更新服务尚未就绪",Toast.LENGTH_LONG).show() }
+            "inspect", "unsupported", "pack" ->
                 Toast.makeText(activity, ExtensionRuntime.UNAVAILABLE_REASON, Toast.LENGTH_LONG).show()
             else -> return """{"ok":false}"""
         }
@@ -203,7 +207,7 @@ internal class ExtensionManagerHost(
             web = WeakReference(targets.web(owner))
         }
         fun message(text: String) = "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><p>${text.htmlEncode()}</p>"
-        if (!repository.state.developerMode || record == null || !record.enabled) { show(message("请先在扩展管理页开启开发者模式、启用扩展，并确认完整扩展已导入")); return }
+        if (record == null || !record.enabled || !ExtensionRuntime.canEnable(repository.state,record)) { show(message("请先启用扩展，并确认完整扩展包已导入")); return }
         show(message("正在打开原版管理控制台…"))
         val session = Any()
         console = session

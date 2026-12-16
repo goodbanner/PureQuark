@@ -50,6 +50,9 @@ internal class ExtensionSessionMailbox(
     private val backendId = UUID.randomUUID().toString()
     private val faults = ExtensionFaultReporter(report)
     private var offscreenState = ""
+    private var lifecycleAcknowledged = false
+    private var lifecycleHandler: (() -> Unit)? = null
+    fun bindLifecycle(handler: () -> Unit) { lifecycleHandler = handler }
     private val lock = java.util.concurrent.locks.ReentrantLock()
     private val changed = lock.newCondition()
     @Volatile private var browserHandler: ((String, JSONObject) -> Any)? = null
@@ -155,6 +158,9 @@ internal class ExtensionSessionMailbox(
                 if (wasReady != ready) changed.signalAll()
                 call.optJSONObject("facts")?.takeIf { it.toString().length <= 24000 }?.let {
                     facts = JSONObject(it.toString()); faults.update(facts)
+                    if (!lifecycleAcknowledged && facts.optBoolean("lifecycleDelivered")) {
+                        lifecycleAcknowledged = true; lifecycleHandler?.invoke()
+                    }
                     facts.optJSONObject("offscreen")?.let { document ->
                         val state = "active=${document.optBoolean("active")} creating=${document.optBoolean("creating")} " +
                             "created=${document.optLong("created").coerceIn(0, 9007199254740991L)} " +
@@ -255,7 +261,8 @@ internal class ExtensionSessionMailbox(
         }
     }
     override fun close() = locked {
-        closed = true; ready = false; hostResponse = null; clients.clear(); userDocuments.clear(); backendQueue.clear(); changed.signalAll()
+        closed = true; ready = false; hostResponse = null; lifecycleHandler = null
+        clients.clear(); userDocuments.clear(); backendQueue.clear(); changed.signalAll()
     }
     private inline fun <T> locked(action: () -> T): T {
         lock.lock()

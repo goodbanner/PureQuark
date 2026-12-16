@@ -54,7 +54,10 @@ internal object ExtensionPanel {
                 Theme.clickable(this) { if(record.enabled)activate(this,record.id) else unavailable() }
             }
             addView(name,LinearLayout.LayoutParams(0,-2,1f))
-            addView(ExtensionViews.toggle(c,record.enabled,enabled=canEnable || record.enabled) { repository.enable(record.id,it) }
+            addView(ExtensionViews.toggle(c,record.enabled,enabled=canEnable || record.enabled) { value ->
+                if (value && c is android.app.Activity) ExtensionInstallDialog.enable(c,repository,record)
+                else repository.enable(record.id,value)
+            }
                 .apply { contentDescription="启用 ${record.name}" })
             val button=ExtensionViews.icon(c,Kind.MORE,"更多选项") {}
             button.setOnClickListener { more(button,record.id) };addView(button)

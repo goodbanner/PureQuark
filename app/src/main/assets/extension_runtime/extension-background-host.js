@@ -42,6 +42,7 @@ async function hostRequest(data,reply,background=false){
  }catch(error){reply({pq:1,kind:'response',requestId:data.requestId,error:String(error.message||'Host operation failed')});}
 }
 function observe(data,source='background'){
+ if(data.kind==='lifecycleDelivered')facts.lifecycleDelivered=true;
  if(data.kind==='runtimeStep'&&/^[a-z_]{1,48}$/.test(data.stage)&&facts.steps.length<24&&!facts.steps.includes(data.stage))facts.steps.push(data.stage);
  if(data.kind==='unsupported'&&/^[A-Za-z.]{1,80}$/.test(data.api)&&facts.unsupported.length<80&&!facts.unsupported.includes(data.api))facts.unsupported.push(data.api);
  if(data.kind==='error')diagnostics.add(data,source);

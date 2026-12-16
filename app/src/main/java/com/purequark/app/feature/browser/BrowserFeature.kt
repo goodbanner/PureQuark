@@ -16,6 +16,9 @@ import com.purequark.app.feature.browser.host.BrowserViewportBinding
 import com.purequark.app.feature.browser.host.BrowserWindowRegistry
 import com.purequark.app.feature.browser.toolbar.BrowserTopBar
 import com.purequark.app.feature.browser.runtime.BrowserTabLifecycleHook
+import com.purequark.app.feature.browser.store.BrowserStoreHost
+import com.purequark.app.feature.browser.store.BrowserStoreNetworkTargets
+import com.purequark.app.feature.extension.store.ExtensionStoreService
 import com.purequark.app.feature.extension.runtime.session.ExtensionProcessSessions
 import com.purequark.app.feature.extension.data.ExtensionRepository
 import com.purequark.app.feature.extension.importer.ExtensionImportCoordinator
@@ -33,6 +36,8 @@ internal class BrowserFeature(private val module:ModuleMain,private val context:
     private var importer:ExtensionImportCoordinator?=null
     private var tabs:BrowserInternalTabs?=null
     private var tabLifecycle:BrowserTabLifecycleHook?=null
+    private var storeHost:BrowserStoreHost?=null
+    private var storeService:ExtensionStoreService?=null
     private var extensionTabs:com.purequark.app.feature.browser.runtime.BrowserExtensionTabs?=null
     private var managerDocument:String?=null
     private var installed=false
@@ -50,8 +55,25 @@ internal class BrowserFeature(private val module:ModuleMain,private val context:
         val targets=BrowserHostLocator.resolve(DexLocator.get(context,loader,module),loader)
         val internalTargets=if(tabs==null || tabLifecycle==null) BrowserInternalTargets.resolve(DexLocator.get(context,loader,module),loader) else null
         if(tabLifecycle==null) {
-            ExtensionProcessSessions.bind(context,repository(),module)
-            tabLifecycle=BrowserTabLifecycleHook(module,checkNotNull(internalTargets),ExtensionProcessSessions.tabs) { window -> tabs?.route(window)?.url }.also { it.install() }
+            val repo=repository()
+            ExtensionProcessSessions.bind(context,repo,module)
+            val service=storeService ?: ExtensionStoreService(module,repo) { id ->
+                id?.let { tabLifecycle?.window(it) }?.let { activity(it.context) }
+            }.also { storeService=it;repo.storeService=it }
+            val networkTargets=runCatching {
+                BrowserStoreNetworkTargets.resolve(DexLocator.get(context,loader,module),loader)
+            }.onFailure { module.record(Log.WARN,ModuleMain.TAG,"EXTENSION_STORE_NETWORK_UNAVAILABLE",it) }.getOrNull()
+            val store=storeHost ?: BrowserStoreHost(module,checkNotNull(internalTargets),service,{ window ->
+                tabLifecycle?.let { lifecycle ->
+                    lifecycle.tab(window) ?: run { lifecycle.observe(window);lifecycle.tab(window) }
+                }
+            }, { name -> asset("extension_store/$name") }, networkTargets).also { host ->
+                try { host.install();storeHost=host }
+                catch(error:Exception){
+                    module.record(Log.WARN,ModuleMain.TAG,"EXTENSION_STORE_INSTALL_FAILED",error)
+                }
+            }.takeIf { storeHost===it }
+            tabLifecycle=BrowserTabLifecycleHook(module,checkNotNull(internalTargets),ExtensionProcessSessions.tabs,store) { window -> tabs?.route(window)?.url }.also { it.install() }
         }
         val current=hooks
         if(current==null)hooks=BrowserHostHook(module).also { hook->
@@ -141,13 +163,16 @@ internal class BrowserFeature(private val module:ModuleMain,private val context:
 
     private fun document():String {
         managerDocument?.let { return it }
+        fun read(name:String)=asset("extension_manager/$name")
+        return read("index.html").replace("/*MODULE_CSS*/",read("mobile.css"))
+            .replace("/*MODULE_JS*/",read("app.js")).also { managerDocument=it }
+    }
+
+    private fun asset(path:String):String {
         val info=android.content.pm.ApplicationInfo(module.moduleApplicationInfo).apply {
             publicSourceDir=sourceDir;splitPublicSourceDirs=splitSourceDirs
         }
-        val assets=context.packageManager.getResourcesForApplication(info).assets
-        fun read(name:String)=assets.open("extension_manager/$name").bufferedReader().use { it.readText() }
-        return read("index.html").replace("/*MODULE_CSS*/",read("mobile.css"))
-            .replace("/*MODULE_JS*/",read("app.js")).also { managerDocument=it }
+        return context.packageManager.getResourcesForApplication(info).assets.open(path).bufferedReader().use { it.readText() }
     }
 
     private fun destroy(window:View){tabLifecycle?.destroy(window);known.remove(window);queued.remove(window);registry.remove(window)?.close()}

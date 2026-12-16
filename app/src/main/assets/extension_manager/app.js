@@ -74,6 +74,8 @@ function appendViews(parent,record,compact=false){
 function detail(record){
  const head=el('div',undefined,'detailHead');head.append(iconButton('back','返回扩展列表',()=>navigate({})),icon(record),el('h2',record.name));main.append(head);
  const enabled=switchRow(record.enabled?'已启用':'已停用',record.enabled,value=>setEnabled(record,value),!record.canEnable&&!record.enabled);main.append(enabled);
+ if(record.pendingApproval)main.append(el('p','更新后的扩展请求了新的权限。开启时请确认。','migration'));
+ if(record.updateError)main.append(el('p','上次更新未完成：'+record.updateError,'migration'));
  if(!record.hasMetadata){const note=el('p','此记录缺少语言资源。','migration');note.append(button('重新导入原扩展包',()=>send('import'),false,'link'));main.append(note);}
  if(!record.hasPackage){const note=el('p','此记录尚未保存完整扩展文件。','migration');note.append(button('重新导入原扩展包',()=>send('import'),false,'link'));main.append(note);}
  if(state.developer&&record.hasPackage)main.append(linkRow('验证原版后台启动',()=>send('probeBackground',record.id),false));
@@ -92,8 +94,8 @@ function detail(record){
   '警告：浏览器无法阻止扩展程序记录您的浏览历史记录。要在隐身模式下禁用此扩展，请取消选择此选项。'));
  if(record.hosts.some(host=>host==='<all_urls>'||host.startsWith('file:')))main.append(switchRow('允许访问本地文件 URL',false,unsupported,true));
  if(state.developer)main.append(switchRow('收集错误信息',false,unsupported,true));
- if(record.hasOptions)main.append(linkRow(state.developer?'打开原版管理控制台（验证）':'扩展程序选项',()=>send('options',record.id),!state.developer||!record.hasPackage||!record.enabled));
- if(record.storeUrl)main.append(linkRow('在 Chrome 应用商店中查看详情',()=>send('store',record.id)));
+ if(record.hasOptions)main.append(linkRow('扩展程序选项',()=>send('options',record.id),!record.canEnable||!record.hasPackage||!record.enabled));
+ if(record.storeUrl)main.append(linkRow('在'+record.source+'中查看详情',()=>send('store',record.id)));
  main.append(row('来源',record.source),linkRow('删除扩展',()=>send('remove',record.id),false,'chevron'));
 }
 function siteAccess(record){

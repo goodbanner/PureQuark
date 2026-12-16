@@ -56,7 +56,8 @@ internal class ExtensionLocalStorage(private val directory: File, private val id
                 val pending = File(directory, "$id.pending")
                 try {
                     java.io.FileOutputStream(pending).use { it.write(bytes); it.fd.sync() }
-                    if (!pending.renameTo(file)) throw java.io.IOException("Storage commit failed")
+                    java.nio.file.Files.move(pending.toPath(),file.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
                 } finally { pending.delete() }
             }
             "getBytesInUse" -> {

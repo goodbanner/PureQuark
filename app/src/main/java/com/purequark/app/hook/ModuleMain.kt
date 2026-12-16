@@ -8,8 +8,11 @@ import com.purequark.app.debug.browser.BrowserProbeBridgeHook
 import com.purequark.app.compat.DexScanRuntime
 import com.purequark.app.ui.settings.ModuleSettingsBackupActions
 import com.purequark.app.ui.components.DebugUi
+import com.purequark.app.ui.settings.SettingsAboutInfo
 import com.purequark.app.feature.entry.NativeSettingsEntryHook
 import com.purequark.app.feature.download.DownloadEnhanceHook
+import com.purequark.app.feature.device.QuarkDeviceIdentifiers
+import com.purequark.app.hook.runtime.FrameworkRuntimeInfo
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
@@ -31,6 +34,15 @@ class ModuleMain : XposedModule() {
             !param.isFirstPackage || entry != null
         ) return
         DebugUi.bindModule(moduleApplicationInfo)
+        SettingsAboutInfo.bind(moduleApplicationInfo)
+        QuarkDeviceIdentifiers.bind(param.classLoader)
+        FrameworkRuntimeInfo.bind(
+            apiVersion = runCatching { apiVersion }.getOrNull(),
+            name = runCatching { frameworkName }.getOrNull(),
+            version = runCatching { frameworkVersion }.getOrNull(),
+            versionCode = runCatching { frameworkVersionCode }.getOrNull(),
+            properties = runCatching { frameworkProperties }.getOrNull(),
+        )
         ModuleSettingsBackupActions.bind(this)
         BrowserProbeBridgeHook.bind(this)
 

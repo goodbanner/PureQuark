@@ -1,7 +1,6 @@
 package com.purequark.app.ui.extension
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import androidx.core.net.toUri
 import android.view.View
@@ -14,7 +13,6 @@ import com.purequark.app.feature.extension.runtime.ExtensionRuntime
 import com.purequark.app.hook.ModuleMain
 import com.purequark.app.ui.extension.ExtensionUiTheme as Theme
 
-/** One coordinator per host window; toolbar and menu always use this same panel instance. */
 internal class ExtensionUiRouter(private val activity:Activity,private val module:ModuleMain,
                                  private val repository:ExtensionRepository,private val openTab:(String?)->Unit,
                                  private val url:()->String, private val tab:()->Int?) : AutoCloseable {
@@ -47,6 +45,7 @@ internal class ExtensionUiRouter(private val activity:Activity,private val modul
             popup=null;body=null
         }
         subscription=repository.observe { render() }
+        window.show()
     }
 
     fun openMenu(anchor:View) {
@@ -57,9 +56,10 @@ internal class ExtensionUiRouter(private val activity:Activity,private val modul
                 dismissPopup();openPanel(anchor)
             })
         }
-        popup=createPopup(content,anchor,260)
-        val shown=popup
-        popup?.setOnDismissListener { if(popup===shown)popup=null }
+        val window=createPopup(content,anchor,260)
+        popup=window
+        window.setOnDismissListener { if(popup===window)popup=null }
+        window.show()
     }
 
     private fun render() {
@@ -72,7 +72,7 @@ internal class ExtensionUiRouter(private val activity:Activity,private val modul
             close=::dismissPopup,permissions={selected=it;render()},more=::more,manage=::openManager,
             explore=::explore,unavailable=::unavailable,activate=::openAction)
         container.addView(content)
-        container.post { resizePanel() }
+        resizePanel()
     }
 
     private fun more(anchor:View,id:String) {
@@ -126,7 +126,7 @@ internal class ExtensionUiRouter(private val activity:Activity,private val modul
         }
     }
     fun stateChanged() {
-        if (repository.state.extensions.none { it.id == actionId && it.enabled && it.packageGeneration==actionGeneration } || !repository.state.developerMode) closeAction()
+        if (repository.state.extensions.none { it.id == actionId && it.enabled && it.packageGeneration==actionGeneration && ExtensionRuntime.canEnable(repository.state,it) }) closeAction()
     }
     private fun closeAction() {
         actionRequest++;actionId=null;actionGeneration=null;val shown=actionPopup;actionPopup=null
@@ -142,9 +142,9 @@ internal class ExtensionUiRouter(private val activity:Activity,private val modul
         }.onFailure { android.widget.Toast.makeText(activity,"无法打开扩展商店",android.widget.Toast.LENGTH_LONG).show() }
     }
 
-    private fun createPopup(content:View,anchor:View,maxDp:Int):PopupWindow {
+    private fun createPopup(content:View,anchor:View,maxDp:Int):ExtensionPopupSurface {
         val kind=if(maxDp==480)ExtensionPopupSurface.Kind.PANEL else ExtensionPopupSurface.Kind.OVERFLOW
-        return ExtensionPopupSurface(activity,content,anchor,maxDp,kind).also { it.show() }
+        return ExtensionPopupSurface(activity,content,anchor,maxDp,kind)
     }
     private fun resizePanel(){ (popup as? ExtensionPopupSurface)?.updateSize() }
     private fun dismissPopup(){
@@ -162,9 +162,11 @@ internal class ExtensionUiRouter(private val activity:Activity,private val modul
     companion object {
         fun confirmRemove(activity:Activity,repository:ExtensionRepository,id:String){
             val record=repository.state.extensions.firstOrNull { it.id==id } ?: return
-            AlertDialog.Builder(activity).setTitle("移除“${record.name}”？")
-                .setMessage("将移除此扩展的信息和管理设置。")
-                .setNegativeButton("取消",null).setPositiveButton("移除"){_,_->repository.remove(id)}.show()
+            ExtensionRemoveDialog.show(activity,record) { approved, report ->
+                if (approved) repository.remove(id) { result ->
+                    if (result.isSuccess && report && !activity.isFinishing && !activity.isDestroyed) ExtensionRemoveDialog.report(activity,record)
+                }
+            }
         }
     }
 }

@@ -8,7 +8,6 @@ import com.purequark.app.ui.components.SettingsComponents
 import com.purequark.app.ui.components.DebugUi
 import java.lang.ref.WeakReference
 
-/** Native host-context settings. The launcher can only open an explicit read-only preview. */
 object ModuleSettingsDialog {
     private var active = WeakReference<AlertDialog>(null)
     private var child = WeakReference<AlertDialog>(null)
@@ -120,6 +119,18 @@ object ModuleSettingsDialog {
                 if (preview) "请在夸克内打开模块设置" else "修改自动保存，点击保存并重启后应用",
                 colors,
             ))
+            body.addView(DebugUi.line(context).apply {
+                layoutParams = (layoutParams as android.widget.LinearLayout.LayoutParams).apply {
+                    topMargin = DebugUi.dp(context, 8f)
+                    bottomMargin = DebugUi.dp(context, 8f)
+                }
+            })
+            body.addView(SettingsAboutSection.create(context, preview) {
+                val parent = active.get()
+                if (parent?.isShowing == true && child.get()?.isShowing != true) {
+                    child = WeakReference(DeviceFingerprintDialog.show(activity, parent) { child.clear() })
+                }
+            })
             body
         }
         active = WeakReference(dialog)

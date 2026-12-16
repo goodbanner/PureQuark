@@ -1,0 +1,20 @@
+@media (max-width: 700px) {
+  #newHeaderWithSearchBox {
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+  }
+  #newHeaderWithSearchBox div:has(#searchBoxInHeader) { min-width: 0 !important; }
+  #searchBoxInHeader,
+  #searchBoxInHeader [role="combobox"],
+  #searchBoxInHeader .fui-SearchBox {
+    min-width: 0 !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+  }
+  .BannerRedesigned { max-width: 100% !important; box-sizing: border-box !important; }
+  .BannerRedesigned > p { min-width: 0 !important; overflow-wrap: anywhere; }
+  #root [role="region"]:has(> fluent-button + div + fluent-button) > div {
+    min-width: 0 !important;
+    flex: 1 1 0 !important;
+  }
+}

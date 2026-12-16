@@ -20,6 +20,11 @@ internal object ExtensionProcessSessions {
     private val failed = mutableMapOf<String, String>()
     private val documents = WeakHashMap<Any, Int>()
     private val actionObservers = linkedSetOf<() -> Unit>()
+    private var initialCatalog = true
+    private val startup = mutableSetOf<String>()
+    fun lifecycleDelivered(id: String, generation: String) {
+        checkMain(); repository.get()?.acknowledgeEvent(id,generation)
+    }
     fun observeActions(observer: () -> Unit): AutoCloseable {
         checkMain(); actionObservers += observer
         return AutoCloseable { checkMain(); actionObservers -= observer }
@@ -94,7 +99,7 @@ internal object ExtensionProcessSessions {
         val entry = Entry(generation, session)
         ready?.let { entry.waiting += it }; entries[record.id] = entry
         owner.record(Log.INFO, ModuleMain.TAG, "EXTENSION_PROCESS_START reason=enabled revision=2")
-        session.start(checkNotNull(context.get()), owner, record, repo.packages, repo.state) started@{ result ->
+        session.start(checkNotNull(context.get()), owner, record, repo.packages, repo.state, startup.remove(record.id)) started@{ result ->
             if (entries[record.id] !== entry) return@started
             result.onSuccess { entry.url = it; refreshDocuments(); changedActions() }
             if (result.isFailure) {
@@ -112,16 +117,17 @@ internal object ExtensionProcessSessions {
     }
     private fun reconcile(state: ExtensionUiState) {
         checkMain(); if (state.loading) return
+        if (initialCatalog) { initialCatalog=false; startup.addAll(state.extensions.filter { it.enabled && it.install?.event == null }.map { it.id }) }
         failed.keys.toList().forEach { id ->
             val record = state.extensions.firstOrNull { it.id == id }
-            if (record?.enabled != true || record.packageGeneration != failed[id] || !state.developerMode) failed.remove(id)
+            if (record?.enabled != true || record.packageGeneration != failed[id] || !ExtensionRuntime.canEnable(state, record)) failed.remove(id)
         }
         entries.keys.toList().forEach { id ->
             val record = state.extensions.firstOrNull { it.id == id }
             when {
                 record == null || record.packageGeneration != entries[id]?.generation -> stop(id, "package_changed")
                 !record.enabled -> stop(id, "extension_disabled")
-                !state.developerMode -> stop(id, "developer_disabled")
+                !ExtensionRuntime.canEnable(state, record) -> stop(id, "runtime_disabled")
                 else -> entries[id]?.session?.policy(state)
             }
         }

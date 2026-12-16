@@ -51,6 +51,7 @@ internal class ExtensionConsoleSession(private val report: (String) -> Unit) : A
 
     fun start(context: Context, module: ModuleMain, record: ExtensionRecord, packages: ExtensionPackageStore,
               initialPolicy: ExtensionUiState,
+              startup: Boolean = false,
               ready: (Result<String>) -> Unit) {
         policy = initialPolicy
         var scriptTemplate = ""
@@ -104,6 +105,10 @@ internal class ExtensionConsoleSession(private val report: (String) -> Unit) : A
                 val config = JSONObject().put("id", record.id).put("manifest", manifest).put("messages", messages).put("userScripts", hasUserScripts)
                     .put("language", language).put("background", worker).put("network", true)
                 config.put("readinessMessage", com.purequark.app.feature.extension.adapter.ExtensionCompatibility.readinessMessage(record.id))
+                val lifecycle = JSONObject().put("startup", startup)
+                record.install?.event?.let { reason -> lifecycle.put("installed", JSONObject().put("reason",reason)
+                    .put("previousVersion",record.install.previousVersion)) }
+                config.put("lifecycle", lifecycle)
                 val documents = ExtensionConsoleAssets(packages, record.id, generation, config, sources, page)
                 this.documents = documents
                 val actions = com.purequark.app.feature.extension.runtime.action.ExtensionActionState(manifest, record.name, documents::validate) {
@@ -115,6 +120,7 @@ internal class ExtensionConsoleSession(private val report: (String) -> Unit) : A
                 backendPath = "_pq/${documents.hostKey}/backend.html"
                 val transport = ExtensionSessionMailbox(documents.hostKey, page, ExtensionProcessSessions.tabs, report)
                 mailbox = transport
+                transport.bindLifecycle { main.post { if (!closed) ExtensionProcessSessions.lifecycleDelivered(record.id,generation) } }
                 transport.bindIdentity(record.id)
                 transport.bindPages(documents::valid)
                 transport.bindBrowser { method, argument ->
@@ -201,7 +207,7 @@ internal class ExtensionConsoleSession(private val report: (String) -> Unit) : A
         }
     }
     private fun networkAllowed(): Boolean = policy.extensions.firstOrNull { it.id == extensionId }?.let {
-        policy.developerMode && it.enabled
+        com.purequark.app.feature.extension.runtime.ExtensionRuntime.canEnable(policy, it) && it.enabled
     } == true
     fun policy(value: ExtensionUiState) { policy = value; network?.policy(networkAllowed()); userScripts?.policy(value) }
     fun observe(web: Any, tab: Int) { userScripts?.observe(web, tab) }

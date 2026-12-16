@@ -66,7 +66,7 @@ internal class ExtensionUserScriptHost(
     }
     private fun record(): ExtensionRecord? = state.extensions.firstOrNull { it.id == id }
     private fun origins(): List<String> = when {
-        !state.developerMode || record()?.enabled != true || record()?.userScriptsAllowed != true -> emptyList()
+        record()?.let { com.purequark.app.feature.extension.runtime.ExtensionRuntime.canEnable(state, it) && it.enabled && it.userScriptsAllowed } != true -> emptyList()
         record()?.access == HostAccess.ALL_SITES -> listOf("*")
         record()?.access == HostAccess.ON_SITE -> record()?.sites.orEmpty().filter { it !in state.blockedSites }.map { "$it/*" }
         else -> emptyList()

@@ -32,4 +32,14 @@ internal class ExtensionPackageStore(private val directory: File) {
         checkNotNull(resource(id, generation, "manifest.json")) { "扩展文件缺失，请重新导入原扩展包" }.readText())
 
     fun discard(id: String, generation: String) { root(id, generation).deleteRecursively() }
+
+    /** Only at cold start: active sessions in this process may still serve the previous generation. */
+    fun prune(records: List<com.purequark.app.feature.extension.model.ExtensionRecord>) {
+        val keep = records.mapNotNull { record -> record.packageGeneration?.let { "${record.id}/$it" } }.toSet()
+        directory.listFiles()?.filter { it.name.matches(Regex("[a-p]{32}")) && it.isDirectory }?.forEach { extension ->
+            extension.listFiles()?.filter { it.name.matches(Regex("[a-f0-9-]{36}")) }?.forEach { generation ->
+                if ("${extension.name}/${generation.name}" !in keep) generation.deleteRecursively()
+            }
+        }
+    }
 }
