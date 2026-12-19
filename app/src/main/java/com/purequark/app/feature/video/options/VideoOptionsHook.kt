@@ -12,7 +12,7 @@ internal class VideoOptionsHook {
     fun install(hooks: VideoHookGroup) {
         val resolution = "$VIDEO.model.Resolution"
         val store = "com.quark.kmp.base.kmp_base.mvi.Store"
-        val continuation = "kotlin.coroutines.e"
+        val continuation = "kotlin.coroutines.Continuation"
         val audio = "$VIDEO.model.AudioEffect"
         val bool = "boolean"
 
@@ -22,11 +22,11 @@ internal class VideoOptionsHook {
             $$"$$PANEL$b", "b", resolution, bool))
         scoped(hooks, qualityCheck, hooks.method(
             "$VIDEO.redux.middleware.ItemSwitchResolutionMiddlewareAction",
-            "h", resolution, store, continuation))
+            "i", resolution, store, continuation))
         scoped(hooks, audioPanel, hooks.method(PANEL, "z", audio))
         scoped(hooks, audioCheck, hooks.method(
             "$VIDEO.redux.middleware.ItemSwitchAudioMiddlewareAction",
-            "c", audio, "java.lang.String", store, continuation))
+            "e", audio, "java.lang.String", store, continuation))
 
         for (name in listOf("z", "u")) {
             val method = hooks.method("com.ucpro.feature.clouddrive.member.MemberModel", name)
@@ -48,7 +48,7 @@ internal class VideoOptionsHook {
         }
         // Use the normal switch action instead of a local timed trial launcher.
         // Keep right/use_right, available streams and server trial permissions intact.
-        hooks.hook(hooks.method("mw2.b", "c", store, resolution)) { chain ->
+        hooks.hook(hooks.method("iy2.b", "c", store, resolution)) { chain ->
             if (qualityPanel.get() == true) null else chain.proceed()
         }
         hooks.hook(hooks.method("$VIDEO.model.AudioInfoKt", "isAudioEnhanceTrialTarget", audio)) { chain ->

@@ -86,14 +86,14 @@ internal class VideoPlaybackDiagnostics(private val hooks: VideoHookGroup) {
     }
 
     private fun installRepository() {
-        val continuation = hooks.type("kotlin.coroutines.e")
+        val continuation = hooks.type("kotlin.coroutines.Continuation")
         val resume = continuation.getMethod("resumeWith", Any::class.java)
         val suspended = hooks.type("kotlin.coroutines.intrinsics.CoroutineSingletons")
             .getField("COROUTINE_SUSPENDED").get(null)
         for (name in listOf("e", "f")) {
             val method = hooks.method(
                 "${VideoOptionsHook.VIDEO}.repository.CloudPlayerRepository", name,
-                "java.util.Map", "kotlin.coroutines.e",
+                "java.util.Map", "kotlin.coroutines.Continuation",
             )
             hooks.hook(method) { chain ->
                 // The host re-enters with map=null when its coroutine resumes.

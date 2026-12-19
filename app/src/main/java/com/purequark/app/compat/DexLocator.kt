@@ -42,7 +42,7 @@ internal class DexLocator private constructor(
     @Volatile var lastScanDetail: String = ""
         private set
     @Suppress("DEPRECATION")
-    val baseline = context.packageManager.getPackageInfo(context.packageName, 0).versionName == "10.22.5.1200"
+    val baseline = context.packageManager.getPackageInfo(context.packageName, 0).versionName == "10.23.5.1210"
 
     init {
         if (cache.getString("fingerprint", null) != fingerprint) {
