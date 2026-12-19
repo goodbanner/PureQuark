@@ -13,6 +13,8 @@ import java.lang.ref.WeakReference
 import java.lang.reflect.Modifier
 import java.util.UUID
 import java.util.WeakHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Store APIs live only in real, non-private U4 tabs. Prompts are wakeups, never commands. */
 internal class BrowserStoreHost(
@@ -50,10 +52,18 @@ internal class BrowserStoreHost(
     private val clients = WeakHashMap<Any, WeakReference<Any>>()
     private val navigationStates = WeakHashMap<Any, String>()
     private var network: BrowserStoreNetworkHook? = null
-    private var core: Any? = null
+    @Volatile private var core: Any? = null
     private var observer: AutoCloseable? = null
-    private var closed = false
+    @Volatile private var closed = false
     private var registrationSignature = ""
+    // Quark 10.23.5+ initializes its UC core lazily. Calling Sdk2CoreHost.impl() synchronously
+    // on the main thread during Application.onCreate blocks on an initialization signal that
+    // has not arrived yet (main-thread deadlock -> launch timeout / black screen). Resolve the
+    // singleton off the main thread, on demand, and never block the main thread waiting for it.
+    private val registrationThread = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "PureQuark-StoreRegister").apply { isDaemon = true }
+    }
+    private val registrationScheduled = AtomicBoolean(false)
     private val sources by lazy {
         "self.__PQ_STORE_MOBILE_CSS=${JSONObject.quote(asset("chrome-store-mobile.css"))};\n" +
             "self.__PQ_EDGE_STORE_MOBILE_CSS=${JSONObject.quote(asset("edge-store-mobile.css"))};\n" +
@@ -140,7 +150,11 @@ internal class BrowserStoreHost(
                         true
                     }
                 }
-            register()
+            // Defer native registration past Application.onCreate. The host initializes its UC
+            // core on its own during startup; calling Sdk2CoreHost.impl() here on the main thread
+            // used to block on an initialization signal that only arrives after onCreate returns
+            // (Quark 10.23.5+ launch deadlock / black screen). Never do that on the main thread.
+            scheduleRegister(1500)
             networkTargets?.let { targets ->
                 try { network = BrowserStoreNetworkHook(module, targets).also { it.install() } }
                 catch (error: Exception) { report("NETWORK_INSTALL_FAILED", error) }
@@ -149,7 +163,7 @@ internal class BrowserStoreHost(
                 main.post {
                     if (closed) return@post
                     // Updated registrations give future first paint the latest installed state.
-                    runCatching { register() }.onFailure { report("REGISTRATION_REFRESH_FAILED", it) }
+                    scheduleRegister(0)
                     documents.entries.toList().forEach { (web, document) -> send(web, document, envelope) }
                 }
             }
@@ -160,9 +174,48 @@ internal class BrowserStoreHost(
         }
     }
 
+    /**
+     * Resolve the UC core singleton on a private daemon thread, then register on the main
+     * thread. Resolving Sdk2CoreHost.impl() on the main thread during Application.onCreate
+     * deadlocks on Quark 10.23.5+ (its core init waits for a signal posted after onCreate).
+     * Delaying and moving it off the main thread avoids the launch black screen.
+     */
+    private fun scheduleRegister(delayMs: Long) {
+        if (closed || !registrationScheduled.compareAndSet(false, true)) return
+        main.postDelayed({
+            if (closed) { registrationScheduled.set(false); return@postDelayed }
+            registrationThread.execute {
+                var resolved = false
+                try {
+                    if (!closed) { resolveCore(); resolved = true }
+                } catch (error: Throwable) {
+                    report("CORE_RESOLVE_FAILED", error)
+                }
+                main.post {
+                    try {
+                        if (!closed && resolved) register()
+                    } catch (error: Throwable) {
+                        report("REGISTRATION_FAILED", error)
+                    } finally {
+                        registrationScheduled.set(false)
+                    }
+                }
+            }
+        }, delayMs)
+    }
+
+    /** Called only on registrationThread. The blocking impl() call must never run on main. */
+    private fun resolveCore() {
+        if (core == null) {
+            core = checkNotNull(targets.sdk.classLoader!!
+                .loadClass("com.uc.webview.export.extension.Sdk2CoreHost").getMethod("impl").invoke(null))
+        }
+    }
+
     private fun register() {
-        val native = core ?: checkNotNull(targets.sdk.classLoader!!
-            .loadClass("com.uc.webview.export.extension.Sdk2CoreHost").getMethod("impl").invoke(null)).also { core = it }
+        // Script registration keeps its original main-thread semantics; only the blocking
+        // impl() resolution was moved off the main thread via resolveCore().
+        val native = core ?: return
         val update = native.javaClass.methods.single {
             it.name == "updateUserScript" && it.returnType == Void.TYPE &&
                     it.parameterTypes.contentEquals(arrayOf(String::class.java, HashMap::class.java))
