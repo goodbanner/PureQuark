@@ -148,10 +148,12 @@
 | 架构 | **`arm64-v8a`**。 |
 | 独立模块框架 | 核心支持现代 **libxposed API 102** 的 LSPosed 或兼容框架。 |
 | 目标应用 | Android 版夸克：**`com.quark.browser`**。 |
-| 当前主要验证版本 | 夸克 **10.22.5.1200**。其他版本的解析与功能可用情况需要分别验证。 |
+| 当前主要验证版本 | 夸克 **10.23.5.1210**。其他版本的解析与功能可用情况需要分别验证。 |
 | 可选软件 | 使用下载增强时安装 ABDM 或 Gopeed；使用扩展功能时准备对应扩展包。 |
 
 ### 版本下载
+
+本 fork 的适配与变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 [GitHub Releases](https://github.com/GoodJoe-2049/PureQuark/releases/latest) 提供安装包与更新说明。**1.2.1** 版本包含：
 
